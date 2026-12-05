@@ -140,8 +140,11 @@ rendering that button again — and updating the privacy policy, which now names
 `:mediakit` holds the platform-independent HLS/ABR brain — parsing, ladder
 synthesis, rendition probing — and nothing else; it compiles for Android, JVM,
 iOS and wasm purely from `commonMain`. The Android playback engine that consumes
-it is **owned by a `MediaSessionService`** in `composeApp/src/androidMain`, not by
-a composable, so it survives config changes and enables background audio/PiP.
+it is **owned by a `MediaLibraryService`** in `composeApp/src/androidMain`, not by
+a composable, so it survives config changes and enables background audio/PiP. Its
+browse tree is also what Android Auto shows: in a car the app is an audio app that
+lists the feed and plays the ladder's audio-only tier. Android Auto runs no parked
+video apps, so video in the car is not an option there.
 
 ### Explicit API mode
 
@@ -215,7 +218,7 @@ The Android app runs two foreground services, both declared in
 
 | Service | Type | Purpose |
 | --- | --- | --- |
-| `PlaybackService` | `mediaPlayback` | Keeps ExoPlayer and the `MediaSession` alive for background audio, lock-screen controls, and PiP |
+| `PlaybackService` | `mediaPlayback` | Keeps ExoPlayer and the `MediaSession` alive for background audio, lock-screen controls, and PiP; exported so Android Auto can browse and control it |
 | `DownloadsService` | `dataSync` | Runs user-initiated offline downloads to completion with a progress notification |
 
 `POST_NOTIFICATIONS` is a runtime permission from API 33 and is requested on
