@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.painterResource as androidPainterResource
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistTracker
 import androidx.media3.ui.compose.PlayerSurface
@@ -232,7 +233,7 @@ private fun ExoPlayerScreen(
     // [reloadToken] is a key so a reload re-prepares even when re-resolving
     // handed back the same URI (a probe failure falls back to the plain URL).
     LaunchedEffect(player, resolvedMediaItemUri, reloadToken) {
-        val item = playbackMediaItem(resolvedMediaItemUri)
+        val item = playbackMediaItem(uri = resolvedMediaItemUri, sourceUrl = url)
         player.setMediaItem(item)
         player.prepare()
         player.playWhenReady = true
@@ -247,7 +248,15 @@ private fun ExoPlayerScreen(
     // taps PCM; captions render via CaptionOverlay below.
     // The chosen caption language persists across videos and app launches; see
     // rememberCaptionController for why that now outweighs the per-video reset it replaced.
-    val captionController = rememberCaptionController(available = captionsAvailable)
+    // Captions run only while the player can be seen: resumed, or paused in PiP. A stopped
+    // activity is a phone locked in a car mount, or in a pocket, while the service plays on,
+    // and a caption stream there is billed for nothing.
+    val lifecycleState by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+        .currentStateAsState()
+    val captionController = rememberCaptionController(
+        available = captionsAvailable,
+        active = lifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED),
+    )
 
     var isScrubbing by remember(player) { mutableStateOf(false) }
     var sliderFraction by remember(player) { mutableStateOf(0f) }

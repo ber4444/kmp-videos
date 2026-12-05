@@ -48,6 +48,17 @@ class MainViewModelTest {
     }
     
     @Test
+    fun loadedFeedIsPublishedForTheCarAndClearedOnSignOut() = runTest {
+        val events = listOf(EventInfo(eventNumber = 3, isLive = false, durationMs = 10_000))
+        val vm = MainViewModel(videoRepositoryWith(events))
+
+        assertEquals(events, PublishedFeed.events.value)
+
+        vm.clearFeed()
+        assertTrue(PublishedFeed.events.value.isEmpty())
+    }
+
+    @Test
     fun playVideo_hidesGallery() = runTest {
         val vm = MainViewModel(videoRepositoryWith(emptyList()))
         assertTrue(vm.uiState.value.isGalleryVisible)

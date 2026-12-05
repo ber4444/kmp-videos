@@ -53,12 +53,33 @@ internal fun rememberPlaybackController(context: Context): MediaController? {
     return controller
 }
 
+/** The app's name as the session shows it: the artist line, and the car's browse root. */
+internal const val APP_DISPLAY_NAME: String = "Apollo Videos"
+
+/** Session and browse artwork until events carry thumbnails of their own. */
+internal val APP_ARTWORK_URI: android.net.Uri =
+    android.net.Uri.parse("android.resource://com.livingpresence.inner.circle.squared/mipmap/ic_launcher")
+
 /**
- * Builds the [MediaItem] handed to the service-owned player. Includes
- * [MediaMetadata] so the media-session notification shows a title + artwork
- * (the launcher icon; a real event thumbnail would need async extraction into
- * the metadata, tracked as a follow-up). The event number is parsed from the
- * URL for the title.
+ * Builds the [MediaItem] the player screen hands to the service-owned player, for the
+ * feed entry it was opened with ([sourceUrl]), playing [uri].
+ *
+ * Title and media ID come from the feed entry, never from [uri]. A synthesized ladder
+ * is a `data:` URI with no event number in it, so deriving the title from it named every
+ * laddered stream "Apollo Videos", which is what the notification and the car's media
+ * card showed. The media ID is what lets a car resume the same entry later.
+ */
+internal fun playbackMediaItem(uri: String, sourceUrl: String): MediaItem {
+    val entry = PublishedFeed.findByStreamUrl(sourceUrl)
+    return playbackMediaItem(
+        uri = uri,
+        title = entry?.title ?: titleFor(sourceUrl),
+        mediaId = entry?.let { CarMediaIds.forEvent(it.eventNumber) },
+    )
+}
+
+/**
+ * Builds a playable HLS [MediaItem] with session metadata (title, artist, artwork).
  *
  * The production streams are HLS, so the mime type is forced to
  * [MimeTypes.APPLICATION_M3U8] (a `data:` URI carrying the synthesized
@@ -66,8 +87,8 @@ internal fun rememberPlaybackController(context: Context): MediaController? {
  * demo sources (e.g. a plain `.mp4`), use [demoMediaItem] instead — forcing
  * HLS on an MP4 breaks playback.
  */
-internal fun playbackMediaItem(url: String): MediaItem =
-    mediaItem(url, MimeTypes.APPLICATION_M3U8, titleFor(url))
+internal fun playbackMediaItem(uri: String, title: String, mediaId: String? = null): MediaItem =
+    mediaItem(uri, MimeTypes.APPLICATION_M3U8, title, mediaId)
 
 /**
  * Builds a [MediaItem] for an arbitrary demo source (plan.md FU-4). The mime
@@ -76,23 +97,24 @@ internal fun playbackMediaItem(url: String): MediaItem =
  * self-describing. Pass [mimeType] only when the type can't be inferred.
  */
 internal fun demoMediaItem(url: String, title: String, mimeType: String? = null): MediaItem =
-    mediaItem(url, mimeType, title)
+    mediaItem(url, mimeType, title, mediaId = null)
 
-private fun mediaItem(url: String, mimeType: String?, title: String): MediaItem {
+private fun mediaItem(url: String, mimeType: String?, title: String, mediaId: String?): MediaItem {
     val builder = MediaItem.Builder()
         .setUri(url)
         .setMediaMetadata(
             androidx.media3.common.MediaMetadata.Builder()
                 .setTitle(title)
-                .setArtist("Apollo Videos")
-                .setArtworkUri(android.net.Uri.parse("android.resource://com.livingpresence.inner.circle.squared/mipmap/ic_launcher"))
+                .setArtist(APP_DISPLAY_NAME)
+                .setArtworkUri(APP_ARTWORK_URI)
                 .build(),
         )
+    if (mediaId != null) builder.setMediaId(mediaId)
     if (mimeType != null) builder.setMimeType(mimeType)
     return builder.build()
 }
 
 private fun titleFor(url: String): String {
     val eventNumber = parseEventNumber(url)
-    return if (eventNumber != null) "Event $eventNumber" else "Apollo Videos"
+    return if (eventNumber != null) "Event $eventNumber" else APP_DISPLAY_NAME
 }

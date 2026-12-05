@@ -105,9 +105,21 @@ internal fun captionsAvailableFor(feedSource: FeedSource, eventNumber: Int): Boo
  * stream on public videos would bill for every anonymous viewer. Such a controller sits on
  * "No translation", ignores selections, never starts the router, and leaves the stored
  * preference alone so the viewer's choice still applies to Discord videos.
+ *
+ * **Nobody watching, no stream** ([active] false): the host passes false while the player
+ * can't be seen, such as an Android phone locked in a car mount while Android Auto plays
+ * on. The router stops, since captions are billed per minute and there is nowhere to show
+ * them, and the selection stays put, so captions resume when the player is seen again.
  */
+/**
+ * Whether a caption stream should be open: the video can be captioned, someone can see the
+ * player, and the viewer picked a row with captions on. Each one missing closes the stream.
+ */
+internal fun captionsShouldStream(available: Boolean, active: Boolean, selected: CaptionMenuOption): Boolean =
+    available && active && selected.captionsOn
+
 @Composable
-internal fun rememberCaptionController(available: Boolean = true): CaptionController {
+internal fun rememberCaptionController(available: Boolean = true, active: Boolean = true): CaptionController {
     val router = remember { CaptionAudioRouter.get() }
     // The device language is read once per composition — it cannot change without the app
     // being recreated — and decides only which row sits second, not what the menu offers.
@@ -124,9 +136,13 @@ internal fun rememberCaptionController(available: Boolean = true): CaptionContro
     val provider by TranscriptionSettings.provider.collectAsState()
 
     // A row with captions on → start (or re-point) the stream; "No translation" → stop.
-    // Re-runs when the row or the provider changes, switching the live stream.
-    LaunchedEffect(selected, provider, available) {
-        if (available && selected.captionsOn) router.enable(provider, selected.translateTo) else router.disable()
+    // Re-runs when the row, the provider or the player's visibility changes.
+    LaunchedEffect(selected, provider, available, active) {
+        if (captionsShouldStream(available, active, selected)) {
+            router.enable(provider, selected.translateTo)
+        } else {
+            router.disable()
+        }
     }
 
     // Stop streaming if the player screen leaves the composition.
