@@ -11,7 +11,10 @@ import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionError
 import androidx.test.core.app.ApplicationProvider
+import com.livingpresence.inner.circle.squared.transcription.captionMenuOptions
 import com.livingpresence.mediakit.EventInfo
+import com.livingpresence.mediakit.ProbedRendition
+import com.livingpresence.mediakit.RenditionTier
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -50,6 +53,7 @@ class CarMediaLibraryTest {
     private lateinit var session: MediaLibrarySession
     private lateinit var lastPlayed: LastPlayedStore
     private val resolved = mutableListOf<EventInfo>()
+    private var captionStops = 0
 
     @Before
     fun setUp() {
@@ -81,6 +85,7 @@ class CarMediaLibraryTest {
             )
         },
         lastPlayed = lastPlayed,
+        stopCaptions = { captionStops++ },
     )
 
     private fun controller(packageName: String, trusted: Boolean) =
@@ -150,6 +155,7 @@ class CarMediaLibraryTest {
         assertEquals("https://streams.example/7.m3u8", items.single().localConfiguration?.uri.toString())
         assertEquals("Spring concert", items.single().mediaMetadata.title)
         assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+        assertEquals(1, captionStops, "a car taking over must close any caption stream")
     }
 
     @Test
@@ -161,6 +167,7 @@ class CarMediaLibraryTest {
         assertEquals(listOf(own), items)
         assertTrue(resolved.isEmpty())
         assertFalse(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+        assertEquals(0, captionStops, "the player screen owns its own captions")
     }
 
     @Test
@@ -170,6 +177,7 @@ class CarMediaLibraryTest {
 
         assertFailsWith<ExecutionException> { future.get() }
         assertTrue(resolved.isEmpty())
+        assertEquals(0, captionStops)
     }
 
     @Test
@@ -183,6 +191,45 @@ class CarMediaLibraryTest {
 
         assertEquals("event:42", resumed.mediaItems.single().mediaId)
         assertEquals(0, resumed.startIndex)
+        assertEquals(1, captionStops)
+        assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+    }
+
+    @Test
+    fun aCarPlaysTheAudioOnlyRenditionNotTheLadder() {
+        val ladder = LadderMediaSourceBuilder.ItemResult(
+            mediaItemUri = "data:application/x-mpegURL;base64,AAAA",
+            renditions = listOf(
+                rendition(RenditionTier.P720, "https://streams.example/live/event7/chunklist_w1.m3u8"),
+                rendition(RenditionTier.AUDIO, "https://streams.example/live/event7_aac/chunklist_w2.m3u8"),
+            ),
+        )
+
+        assertEquals("https://streams.example/live/event7_aac/chunklist_w2.m3u8", ladder.carPlaybackUri())
+    }
+
+    @Test
+    fun withoutAnAudioRenditionTheCarFallsBackToTheResolvedUri() {
+        val noLadder = LadderMediaSourceBuilder.ItemResult("https://streams.example/7.m3u8", renditions = null)
+        val videoOnly = LadderMediaSourceBuilder.ItemResult(
+            mediaItemUri = "data:application/x-mpegURL;base64,AAAA",
+            renditions = listOf(rendition(RenditionTier.P360, "https://streams.example/live/event7_360p/c.m3u8")),
+        )
+
+        assertEquals("https://streams.example/7.m3u8", noLadder.carPlaybackUri())
+        assertEquals("data:application/x-mpegURL;base64,AAAA", videoOnly.carPlaybackUri())
+    }
+
+    @Test
+    fun captionsStreamOnlyWhileSomeoneCanSeeThePlayer() {
+        val options = captionMenuOptions(deviceTarget = "hu")
+        val off = options.first { !it.captionsOn }
+        val on = options.first { it.captionsOn }
+
+        assertTrue(captionsShouldStream(available = true, active = true, selected = on))
+        assertFalse(captionsShouldStream(available = true, active = false, selected = on), "phone locked in the car")
+        assertFalse(captionsShouldStream(available = false, active = true, selected = on), "a concert")
+        assertFalse(captionsShouldStream(available = true, active = true, selected = off), "No translation")
     }
 
     @Test
@@ -232,6 +279,15 @@ class CarMediaLibraryTest {
         assertEquals("Spring concert", item.mediaMetadata.title)
         assertEquals("event:7", item.mediaId)
     }
+
+    private fun rendition(tier: RenditionTier, chunklistUri: String) = ProbedRendition(
+        tier = tier,
+        bandwidthBitsPerSecond = 100_000,
+        width = 0,
+        height = 0,
+        codecs = "mp4a.40.2",
+        chunklistUri = chunklistUri,
+    )
 
     private fun MediaLibrarySession.callbackRoot(browser: MediaSession.ControllerInfo): LibraryResult<MediaItem> =
         callback().onGetLibraryRoot(this, browser, null).get()

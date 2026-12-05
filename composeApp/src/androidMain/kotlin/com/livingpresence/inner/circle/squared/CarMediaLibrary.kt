@@ -35,7 +35,8 @@ import kotlinx.coroutines.sync.withLock
  * does run is media apps, through the browse tree of an exported MediaLibraryService.
  * The car draws its own launcher icon, browse list and now-playing screen from that, and
  * sends transport controls over the same connection. So in a car the app is a concert
- * radio: the feed as a list, the ladder's audio-only tier, controls from the dash.
+ * radio: the feed as a list, the audio-only rendition, controls from the dash, and no
+ * live captions.
  */
 
 /** Media IDs the car browses and plays by. */
@@ -121,9 +122,24 @@ internal fun <T> List<T>.browsePage(page: Int, pageSize: Int): List<T> {
 }
 
 /**
- * Turns a feed entry into a playable item the way the player screen does: the
- * synthesized ladder when the stream has one, else the plain URL. The ladder is what
- * carries the audio-only tier, and the car plays nothing else.
+ * What a car plays from a resolved ladder: the audio-only rendition's own playlist.
+ *
+ * Disabling the video track is not enough on its own. ExoPlayer drops the audio-only
+ * variants from a multivariant playlist that also lists video variants ("likely to be
+ * audio only", in `HlsMediaPeriod`). With video disabled it keeps loading the first
+ * variant, which in this ladder is 720p, just for the audio muxed into it: about 1 Mbps
+ * of video downloaded and never decoded. Played as a media playlist, the `_aac` chunklist
+ * loads only the ~51 kbps audio segments.
+ *
+ * With no ladder (offline, playing a download from the cache; or a stream with no
+ * siblings) the resolved URI is all there is, and the car plays it with video disabled.
+ */
+internal fun LadderMediaSourceBuilder.ItemResult.carPlaybackUri(): String =
+    renditions?.firstOrNull { it.isAudioOnly }?.chunklistUri ?: mediaItemUri
+
+/**
+ * Turns a feed entry into a playable item for the car: the ladder is resolved the way
+ * the player screen does it, and [carPlaybackUri] picks its audio-only rendition.
  */
 internal class CarItemResolver(
     private val context: Context,
@@ -138,7 +154,7 @@ internal class CarItemResolver(
             val config = MediaKitConfig.forStreamUrl(url) ?: MediaKitConfig.Default
             LadderMediaSourceBuilder(context, config)
                 .resolveForEvent(streamEventNumber, LadderResolver(httpClient, config), fallbackUrl = url)
-                .mediaItemUri
+                .carPlaybackUri()
         }
         return playbackMediaItem(uri, title = event.title, mediaId = CarMediaIds.forEvent(event.eventNumber))
     }
@@ -179,6 +195,7 @@ internal class CarLibraryCallback(
     private val catalog: CarCatalog,
     private val resolveItem: suspend (EventInfo) -> MediaItem,
     private val lastPlayed: LastPlayedStore,
+    private val stopCaptions: () -> Unit = { CaptionAudioRouter.get().disable() },
 ) : MediaLibrarySession.Callback {
 
     private fun isOwnApp(controller: MediaSession.ControllerInfo): Boolean =
@@ -186,6 +203,17 @@ internal class CarLibraryCallback(
 
     private fun mayBrowse(controller: MediaSession.ControllerInfo): Boolean =
         isOwnApp(controller) || controller.isTrusted
+
+    /**
+     * Playback someone other than the app starts is for listening: no video decode, and no
+     * live captions. A caption session left on from the phone's player screen would
+     * otherwise keep streaming the car's audio to the recognizer, billed per minute, with
+     * no screen to show the captions on.
+     */
+    private fun handOverToCar(player: androidx.media3.common.Player) {
+        player.disableVideo()
+        stopCaptions()
+    }
 
     override fun onGetLibraryRoot(
         session: MediaLibrarySession,
@@ -253,11 +281,10 @@ internal class CarLibraryCallback(
      * Items arrive two ways. The app's own player screen hands over a resolved URI; a
      * car hands over only a media ID from the browse list, which is resolved here.
      *
-     * Only the app's own screen has a surface, so an item anyone else starts plays with
-     * the video track disabled: the ladder's audio-only tier (~51 kbps against ~1 Mbps),
-     * the same constraint [BackgroundAudioPolicy] applies in PiP. The app's own items
-     * leave track selection alone; [BackgroundAudioPolicy] owns it while the screen is
-     * up, and turns video back on when the screen next composes.
+     * Only the app's own screen has a surface. An item anyone else starts is resolved to
+     * the audio-only rendition ([carPlaybackUri]) and handed over with [handOverToCar].
+     * The app's own items leave track selection and captions alone: the player screen
+     * owns both while it is up.
      */
     override fun onAddMediaItems(
         mediaSession: MediaSession,
@@ -268,7 +295,7 @@ internal class CarLibraryCallback(
         if (needsResolving && !mayBrowse(controller)) {
             return Futures.immediateFailedFuture(SecurityException("Not allowed to play by media ID"))
         }
-        if (!isOwnApp(controller)) mediaSession.player.disableVideo()
+        if (!isOwnApp(controller)) handOverToCar(mediaSession.player)
         if (!needsResolving) return Futures.immediateFuture(mediaItems)
         return scope.listenableFuture {
             mediaItems.map { item -> item.takeIf { it.localConfiguration != null } ?: resolveById(item.mediaId) }
@@ -290,7 +317,7 @@ internal class CarLibraryCallback(
         if (!mayBrowse(controller) || mediaId == null) {
             return Futures.immediateFailedFuture(UnsupportedOperationException("Nothing to resume"))
         }
-        if (isForPlayback && !isOwnApp(controller)) mediaSession.player.disableVideo()
+        if (isForPlayback && !isOwnApp(controller)) handOverToCar(mediaSession.player)
         return scope.listenableFuture {
             MediaSession.MediaItemsWithStartPosition(listOf(resolveById(mediaId)), 0, C.TIME_UNSET)
         }

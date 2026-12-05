@@ -163,6 +163,16 @@ declaration needs a visibility modifier, or the build fails.
   published (`PublishedFeed`) or, on a cold start, the public concerts. Test it
   with the Desktop Head Unit and Android Auto's "Unknown sources" developer
   setting; a Play build also needs the Android Auto form factor opted in.
+- **Disabling the video track does not reach the audio-only tier.** ExoPlayer
+  drops audio-only variants from a multivariant playlist that also lists video
+  ones (`HlsMediaPeriod`), and with video disabled it keeps loading the first
+  variant (720p in the synthesized ladder) for its muxed audio. To download only
+  audio, play the `_aac` rendition's chunklist as its own playlist, as
+  `carPlaybackUri()` does for the car. `BackgroundAudioPolicy` still relies on
+  track disabling, so phone PiP and background playback save decode, not data.
+- Captions never run for car playback: `CarLibraryCallback` closes the caption
+  stream when a car starts an item, and the Android player passes
+  `active = false` to `rememberCaptionController` while its activity is stopped.
 - Captions run on Soniox only. Deepgram code still compiles, but nothing renders
   `CaptionProviderButton`. Re-enabling it would also mean updating
   `docs/privacy/`, which names Soniox alone.
