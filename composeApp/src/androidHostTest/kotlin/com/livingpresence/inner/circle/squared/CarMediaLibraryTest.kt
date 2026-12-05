@@ -1,0 +1,253 @@
+package com.livingpresence.inner.circle.squared
+
+import android.content.Context
+import android.os.Bundle
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionError
+import androidx.test.core.app.ApplicationProvider
+import com.livingpresence.mediakit.EventInfo
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.ExecutionException
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The Android Auto browse tree: what a car may list and play, who may ask, and what
+ * "play" with nothing loaded does.
+ */
+@UnstableApi
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class CarMediaLibraryTest {
+
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val feed = listOf(
+        EventInfo(eventNumber = 42, isLive = true, durationMs = 0, title = "Live from the hall"),
+        EventInfo(eventNumber = 7, isLive = false, durationMs = 60_000, title = "Spring concert"),
+    )
+    private lateinit var player: ExoPlayer
+    private lateinit var session: MediaLibrarySession
+    private lateinit var lastPlayed: LastPlayedStore
+    private val resolved = mutableListOf<EventInfo>()
+
+    @Before
+    fun setUp() {
+        lastPlayed = LastPlayedStore(context.getSharedPreferences("car_playback_test", Context.MODE_PRIVATE))
+        lastPlayed.mediaId = null
+        player = ExoPlayer.Builder(context).build()
+        session = MediaLibrarySession.Builder(context, player, callback()).setId("car-test").build()
+    }
+
+    @After
+    fun tearDown() {
+        session.release()
+        player.release()
+        PublishedFeed.clear()
+    }
+
+    private fun callback() = CarLibraryCallback(
+        appPackageName = context.packageName,
+        // Nothing here really suspends (fake feed, fake resolver), so every future
+        // completes before the call returns.
+        scope = CoroutineScope(Dispatchers.Unconfined),
+        catalog = CarCatalog(FailingHttpClient, publishedFeed = { feed }),
+        resolveItem = { event ->
+            resolved += event
+            playbackMediaItem(
+                uri = "https://streams.example/${event.eventNumber}.m3u8",
+                title = event.title,
+                mediaId = CarMediaIds.forEvent(event.eventNumber),
+            )
+        },
+        lastPlayed = lastPlayed,
+    )
+
+    private fun controller(packageName: String, trusted: Boolean) =
+        MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+            packageName,
+            /* pid = */ 0,
+            /* uid = */ 0,
+            /* libraryVersion = */ 0,
+            /* interfaceVersion = */ 0,
+            trusted,
+            Bundle.EMPTY,
+            /* isPackageNameVerified = */ true,
+        )
+
+    private val androidAuto get() = controller("com.google.android.projection.gearhead", trusted = true)
+    private val stranger get() = controller("com.example.snoop", trusted = false)
+    private val ownApp get() = controller(context.packageName, trusted = false)
+
+    @Test
+    fun mediaIdsRoundTripAndRejectOtherShapes() {
+        assertEquals(42, CarMediaIds.eventNumberOf(CarMediaIds.forEvent(42)))
+        assertNull(CarMediaIds.eventNumberOf(CarMediaIds.ROOT))
+        assertNull(CarMediaIds.eventNumberOf("event:abc"))
+        assertNull(CarMediaIds.eventNumberOf("42"))
+    }
+
+    @Test
+    fun browsePageHandlesTheAllAtOncePageSize() {
+        val list = (1..5).toList()
+        assertEquals(list, list.browsePage(page = 0, pageSize = Int.MAX_VALUE))
+        assertEquals(listOf(3, 4), list.browsePage(page = 1, pageSize = 2))
+        assertEquals(listOf(5), list.browsePage(page = 2, pageSize = 2))
+        assertEquals(emptyList(), list.browsePage(page = 1, pageSize = Int.MAX_VALUE))
+    }
+
+    @Test
+    fun androidAutoBrowsesTheFeedAsPlayableRows() {
+        val root = session.callbackRoot(androidAuto)
+        assertEquals(LibraryResult.RESULT_SUCCESS, root.resultCode)
+        assertEquals(CarMediaIds.ROOT, root.value?.mediaId)
+
+        val children = callback().onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
+
+        val items = children.value.orEmpty()
+        assertEquals(listOf("event:42", "event:7"), items.map { it.mediaId })
+        assertEquals("Live from the hall", items[0].mediaMetadata.title)
+        assertEquals("Live", items[0].mediaMetadata.subtitle)
+        assertTrue(items.all { it.mediaMetadata.isPlayable == true && it.mediaMetadata.isBrowsable == false })
+    }
+
+    @Test
+    fun anUntrustedAppLearnsNothingAboutTheFeed() {
+        assertEquals(SessionError.ERROR_PERMISSION_DENIED, session.callbackRoot(stranger).resultCode)
+        val children = callback().onGetChildren(session, stranger, CarMediaIds.ROOT, 0, 10, null).get()
+        assertEquals(SessionError.ERROR_PERMISSION_DENIED, children.resultCode)
+        val item = callback().onGetItem(session, stranger, "event:42").get()
+        assertEquals(SessionError.ERROR_PERMISSION_DENIED, item.resultCode)
+    }
+
+    @Test
+    fun aCarPlaysByMediaIdAsAudioOnly() {
+        val items = callback()
+            .onAddMediaItems(session, androidAuto, mutableListOf(MediaItem.Builder().setMediaId("event:7").build()))
+            .get()
+
+        assertEquals(listOf(7), resolved.map { it.eventNumber })
+        assertEquals("https://streams.example/7.m3u8", items.single().localConfiguration?.uri.toString())
+        assertEquals("Spring concert", items.single().mediaMetadata.title)
+        assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+    }
+
+    @Test
+    fun theAppsOwnItemsPassThroughWithVideoLeftOn() {
+        val own = playbackMediaItem(uri = "https://streams.example/own.m3u8", title = "Own", mediaId = null)
+
+        val items = callback().onAddMediaItems(session, ownApp, mutableListOf(own)).get()
+
+        assertEquals(listOf(own), items)
+        assertTrue(resolved.isEmpty())
+        assertFalse(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+    }
+
+    @Test
+    fun anUntrustedAppCannotPlayByMediaId() {
+        val future = callback()
+            .onAddMediaItems(session, stranger, mutableListOf(MediaItem.Builder().setMediaId("event:7").build()))
+
+        assertFailsWith<ExecutionException> { future.get() }
+        assertTrue(resolved.isEmpty())
+    }
+
+    @Test
+    fun playWithNothingLoadedResumesTheLastFeedEntry() {
+        assertFailsWith<ExecutionException> {
+            callback().onPlaybackResumption(session, androidAuto, true).get()
+        }
+
+        lastPlayed.mediaId = "event:42"
+        val resumed = callback().onPlaybackResumption(session, androidAuto, true).get()
+
+        assertEquals("event:42", resumed.mediaItems.single().mediaId)
+        assertEquals(0, resumed.startIndex)
+    }
+
+    @Test
+    fun aResumedEntryThatLeftTheFeedIsNotPlayed() {
+        lastPlayed.mediaId = "event:999"
+
+        assertFailsWith<ExecutionException> {
+            callback().onPlaybackResumption(session, androidAuto, true).get()
+        }
+    }
+
+    @Test
+    fun theCatalogPrefersTheGallerysFeedOverConcerts() = runTest {
+        val catalog = CarCatalog(FailingHttpClient, publishedFeed = { feed })
+
+        assertEquals(feed, catalog.events())
+    }
+
+    @Test
+    fun aColdStartListsThePublicConcertsInTheConcertRange() = runTest {
+        val manifestUrl = "https://tokens.example/v1/concerts/manifest.txt"
+        val streamUrl = "https://tokens.example/v1/concerts/1/playlist.m3u8"
+        val client = HttpClient(
+            MockEngine { request ->
+                when (request.url.toString()) {
+                    manifestUrl -> respond("$streamUrl | Night One")
+                    streamUrl -> respond(VOD_PLAYLIST)
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            },
+        )
+        val catalog = CarCatalog(client, concertsManifestUrl = { manifestUrl }, publishedFeed = { emptyList() })
+
+        val events = catalog.events()
+
+        assertEquals(listOf(FeedConfig.CONCERT_EVENT_NUMBER_BASE), events.map { it.eventNumber })
+        assertEquals("Night One", events.single().title)
+        client.close()
+    }
+
+    @Test
+    fun thePlayerScreensItemTakesItsTitleFromTheFeedNotTheDataUri() {
+        PublishedFeed.publish(listOf(EventInfo(eventNumber = 7, isLive = false, durationMs = 0, title = "Spring concert", streamUrl = "https://streams.example/7.m3u8")))
+
+        val item = playbackMediaItem(uri = "data:application/x-mpegURL;base64,AAAA", sourceUrl = "https://streams.example/7.m3u8")
+
+        assertEquals("Spring concert", item.mediaMetadata.title)
+        assertEquals("event:7", item.mediaId)
+    }
+
+    private fun MediaLibrarySession.callbackRoot(browser: MediaSession.ControllerInfo): LibraryResult<MediaItem> =
+        callback().onGetLibraryRoot(this, browser, null).get()
+
+    private companion object {
+        /** Any request reaching the network fails the test's expectations loudly. */
+        val FailingHttpClient = HttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) })
+
+        val VOD_PLAYLIST = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:10
+            #EXT-X-PLAYLIST-TYPE:VOD
+            #EXTINF:10.0,
+            seg0.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+    }
+}

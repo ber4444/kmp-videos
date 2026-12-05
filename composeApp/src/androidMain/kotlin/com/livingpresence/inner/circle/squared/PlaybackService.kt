@@ -4,14 +4,21 @@ import android.app.PendingIntent
 import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSchemeDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import io.ktor.client.HttpClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 /**
  * Owns the playback [ExoPlayer] + [MediaSession] so playback survives config
@@ -23,10 +30,18 @@ import androidx.media3.session.MediaSessionService
  * `data:`-URI media item (the synthesized multivariant playlist); this service
  * player reads it via [DataSchemeDataSource] so genuine ABR keeps working under
  * service ownership.
+ *
+ * It is a [MediaLibraryService] rather than a plain session service so Android Auto can
+ * browse and play the feed: see [CarLibraryCallback]. The car binds it over
+ * `android.media.browse.MediaBrowserService`, which is why the manifest exports it.
  */
-internal class PlaybackService : MediaSessionService() {
+internal class PlaybackService : MediaLibraryService() {
 
-    private var session: MediaSession? = null
+    private var session: MediaLibrarySession? = null
+
+    /** Browse loads and media-ID resolution for the car; cancelled with the service. */
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var httpClient: HttpClient? = null
 
     /**
      * Builds a [androidx.media3.datasource.DataSource.Factory] that prefers the
@@ -106,12 +121,33 @@ internal class PlaybackService : MediaSessionService() {
                 )
             }
 
-        val sessionBuilder = MediaSession.Builder(this, player)
+        val client = createHttpClient().also { httpClient = it }
+        val lastPlayed = LastPlayedStore.create(this)
+        // Remember the feed entry that is playing, whoever started it, so the car's play
+        // button can bring it back after the playlist is gone.
+        player.addListener(
+            object : Player.Listener {
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    mediaItem?.mediaId
+                        ?.takeIf { CarMediaIds.eventNumberOf(it) != null }
+                        ?.let { lastPlayed.mediaId = it }
+                }
+            },
+        )
+        val callback = CarLibraryCallback(
+            appPackageName = packageName,
+            scope = serviceScope,
+            catalog = CarCatalog(client),
+            resolveItem = CarItemResolver(this, client)::resolve,
+            lastPlayed = lastPlayed,
+        )
+
+        val sessionBuilder = MediaLibrarySession.Builder(this, player, callback)
         sessionActivityIntent?.let { sessionBuilder.setSessionActivity(it) }
         session = sessionBuilder.build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = session?.player
@@ -126,6 +162,9 @@ internal class PlaybackService : MediaSessionService() {
             release()
         }
         session = null
+        serviceScope.cancel()
+        httpClient?.close()
+        httpClient = null
         super.onDestroy()
     }
 }

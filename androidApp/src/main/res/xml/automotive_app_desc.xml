@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Auto lists the app as a media (audio) app. Not "video": Android Auto runs
+     no parked video apps, and the parked-video declaration belongs to Android
+     Automotive OS, where it is android:appCategory, not this file. -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>

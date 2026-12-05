@@ -232,7 +232,7 @@ private fun ExoPlayerScreen(
     // [reloadToken] is a key so a reload re-prepares even when re-resolving
     // handed back the same URI (a probe failure falls back to the plain URL).
     LaunchedEffect(player, resolvedMediaItemUri, reloadToken) {
-        val item = playbackMediaItem(resolvedMediaItemUri)
+        val item = playbackMediaItem(uri = resolvedMediaItemUri, sourceUrl = url)
         player.setMediaItem(item)
         player.prepare()
         player.playWhenReady = true

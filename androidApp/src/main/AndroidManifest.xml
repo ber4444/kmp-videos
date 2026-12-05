@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Required for the media-playback foreground service (API 34+ enforces the
@@ -30,6 +31,14 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="true">
 
+        <!-- Android Auto support, as a media app: the car draws its own launcher entry,
+             browse list and now-playing screen from PlaybackService's browse tree. Not
+             a parked video app: Android Auto runs parked games only, and Play rejects a
+             video app that declares CAR_LAUNCHER for it. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <!-- launchMode=singleTask so the Discord OAuth redirect below re-enters the
              existing task via onNewIntent instead of stacking a second instance. -->
         <activity
@@ -58,13 +67,21 @@
         </activity>
 
         <!-- Owns the ExoPlayer + MediaSession so playback survives config changes
-             and continues in the background (audio-only tier) / PiP. -->
+             and continues in the background (audio-only tier) / PiP.
+             Exported because Android Auto binds it as a MediaBrowserService to browse
+             and control playback. Being exported lets any app connect, so browsing and
+             playing by media ID are limited to trusted controllers in
+             CarLibraryCallback, not by a permission here: Android Auto holds no
+             permission an app could require. -->
         <service
             android:name=".PlaybackService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback">
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback"
+            tools:ignore="ExportedService">
             <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
 

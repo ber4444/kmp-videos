@@ -80,6 +80,7 @@ internal class MainViewModel(
         loadJob = null
         videoRepository.feedSource = FeedSource.DISCORD
         FeedConfig.streamHost = ""
+        PublishedFeed.clear()
         _uiState.value = MainUiState()
     }
 
@@ -109,6 +110,7 @@ internal class MainViewModel(
             // it redraws the same list it already had.
             runCatching { videoRepository.loadEvents(forceRefresh) }
                 .onSuccess { events ->
+                    PublishedFeed.publish(events)
                     _uiState.update {
                         it.copy(
                             availableEvents = events,

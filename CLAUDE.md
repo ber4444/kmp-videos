@@ -151,9 +151,18 @@ declaration needs a visibility modifier, or the build fails.
   every copy that lists it. The `settings.gradle.kts` copy has no httpcomponents
   5.x entries. `io.netty` is forced only on the 4.1 line, because forcing 4.2
   requests down breaks resolution.
-- Android playback is owned by `PlaybackService` (a `MediaSessionService`), not
+- Android playback is owned by `PlaybackService` (a `MediaLibraryService`), not
   by a composable, so it survives config changes and powers background
   audio and PiP. Don't move the player into composition.
+- **Android Auto runs the app as a media (audio) app, not a parked video app.**
+  Android Auto has no parked video category (games only), and Play rejects a
+  video app that declares `CAR_LAUNCHER`. `res/xml/automotive_app_desc.xml`
+  declares `media`; the car browses `PlaybackService`, which is exported for it.
+  `CarLibraryCallback` limits browsing and play-by-media-ID to the app and to
+  `ControllerInfo.isTrusted` controllers, and lists only the feed the gallery
+  published (`PublishedFeed`) or, on a cold start, the public concerts. Test it
+  with the Desktop Head Unit and Android Auto's "Unknown sources" developer
+  setting; a Play build also needs the Android Auto form factor opted in.
 - Captions run on Soniox only. Deepgram code still compiles, but nothing renders
   `CaptionProviderButton`. Re-enabling it would also mean updating
   `docs/privacy/`, which names Soniox alone.

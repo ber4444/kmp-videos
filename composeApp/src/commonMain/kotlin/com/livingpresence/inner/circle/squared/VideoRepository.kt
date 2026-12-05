@@ -71,16 +71,7 @@ internal open class VideoRepository(
                 .getOrDefault(emptyList())
         }
         val loadedExtras = extraVideos.await()
-        probed.await() + if (source == FeedSource.CONCERTS) {
-            loadedExtras.map { event ->
-                event.copy(
-                    eventNumber = FeedConfig.CONCERT_EVENT_NUMBER_BASE +
-                        event.eventNumber - ExtraVideoCatalog.EXTRA_EVENT_NUMBER_BASE,
-                )
-            }
-        } else {
-            loadedExtras
-        }
+        probed.await() + if (source == FeedSource.CONCERTS) loadedExtras.asConcerts() else loadedExtras
     }
 
     /** Just the event numbers, for any call site that still needs them. */
@@ -128,3 +119,17 @@ internal open class VideoRepository(
  * with a retry, where an empty list would claim there is nothing to see.
  */
 internal class FeedUnavailableException : Exception("Could not reach the feed service. Check your connection.")
+
+/**
+ * Renumbers a concert manifest's entries into the concert range.
+ *
+ * [ExtraVideoCatalog] numbers every manifest from the members' extras base, and
+ * downloads and thumbnails are keyed by event number, so the public list has to move
+ * into a range of its own.
+ */
+internal fun List<EventInfo>.asConcerts(): List<EventInfo> = map { event ->
+    event.copy(
+        eventNumber = FeedConfig.CONCERT_EVENT_NUMBER_BASE +
+            event.eventNumber - ExtraVideoCatalog.EXTRA_EVENT_NUMBER_BASE,
+    )
+}
