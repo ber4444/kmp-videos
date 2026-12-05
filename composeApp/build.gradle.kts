@@ -240,6 +240,10 @@ kotlin {
             implementation(libs.media3.session)
             implementation(libs.media3.ui.compose)
             implementation(libs.media3.ui.compose.material3)
+            // CastPlayer, the Cast button, and the Google Play services Cast framework they
+            // run on. It shares the `media3` version ref with the modules above because
+            // CastPlayer wraps the service's ExoPlayer rather than replacing it.
+            implementation(libs.media3.cast)
             implementation(libs.androidx.work.runtime.ktx)
             implementation(libs.splash.screen.support)
         }

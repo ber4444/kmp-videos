@@ -67,7 +67,8 @@ internal val APP_ARTWORK_URI: android.net.Uri =
  * Title and media ID come from the feed entry, never from [uri]. A synthesized ladder
  * is a `data:` URI with no event number in it, so deriving the title from it named every
  * laddered stream "Apollo Videos", which is what the notification and the car's media
- * card showed. The media ID is what lets a car resume the same entry later.
+ * card showed. The media ID is what lets a car resume the same entry later. [sourceUrl]
+ * is also what a Cast device plays: see [CastStreamConverter].
  */
 internal fun playbackMediaItem(uri: String, sourceUrl: String): MediaItem {
     val entry = PublishedFeed.findByStreamUrl(sourceUrl)
@@ -75,6 +76,7 @@ internal fun playbackMediaItem(uri: String, sourceUrl: String): MediaItem {
         uri = uri,
         title = entry?.title ?: titleFor(sourceUrl),
         mediaId = entry?.let { CarMediaIds.forEvent(it.eventNumber) },
+        castUri = sourceUrl,
     )
 }
 
@@ -86,9 +88,18 @@ internal fun playbackMediaItem(uri: String, sourceUrl: String): MediaItem {
  * multivariant playlist isn't obviously HLS from its scheme). For arbitrary
  * demo sources (e.g. a plain `.mp4`), use [demoMediaItem] instead — forcing
  * HLS on an MP4 breaks playback.
+ *
+ * @param castUri The stream a Cast device should play in place of [uri], which may be
+ *   something only this device can play: a `data:` URI or an audio-only chunklist. It
+ *   travels as [MediaItem.RequestMetadata.mediaUri], which reaches the service with the
+ *   item; [CastStreamConverter] swaps it in.
  */
-internal fun playbackMediaItem(uri: String, title: String, mediaId: String? = null): MediaItem =
-    mediaItem(uri, MimeTypes.APPLICATION_M3U8, title, mediaId)
+internal fun playbackMediaItem(
+    uri: String,
+    title: String,
+    mediaId: String? = null,
+    castUri: String? = null,
+): MediaItem = mediaItem(uri, MimeTypes.APPLICATION_M3U8, title, mediaId, castUri)
 
 /**
  * Builds a [MediaItem] for an arbitrary demo source (plan.md FU-4). The mime
@@ -97,9 +108,15 @@ internal fun playbackMediaItem(uri: String, title: String, mediaId: String? = nu
  * self-describing. Pass [mimeType] only when the type can't be inferred.
  */
 internal fun demoMediaItem(url: String, title: String, mimeType: String? = null): MediaItem =
-    mediaItem(url, mimeType, title, mediaId = null)
+    mediaItem(url, mimeType, title, mediaId = null, castUri = null)
 
-private fun mediaItem(url: String, mimeType: String?, title: String, mediaId: String?): MediaItem {
+private fun mediaItem(
+    url: String,
+    mimeType: String?,
+    title: String,
+    mediaId: String?,
+    castUri: String?,
+): MediaItem {
     val builder = MediaItem.Builder()
         .setUri(url)
         .setMediaMetadata(
@@ -111,6 +128,11 @@ private fun mediaItem(url: String, mimeType: String?, title: String, mediaId: St
         )
     if (mediaId != null) builder.setMediaId(mediaId)
     if (mimeType != null) builder.setMimeType(mimeType)
+    if (castUri != null) {
+        builder.setRequestMetadata(
+            MediaItem.RequestMetadata.Builder().setMediaUri(android.net.Uri.parse(castUri)).build(),
+        )
+    }
     return builder.build()
 }
 

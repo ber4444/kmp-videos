@@ -156,7 +156,15 @@ internal class CarItemResolver(
                 .resolveForEvent(streamEventNumber, LadderResolver(httpClient, config), fallbackUrl = url)
                 .carPlaybackUri()
         }
-        return playbackMediaItem(uri, title = event.title, mediaId = CarMediaIds.forEvent(event.eventNumber))
+        // The stream URL rides along for Cast. A car item can end up on a Cast device if
+        // someone casts while the car plays, and the TV should get video, not the
+        // audio-only chunklist picked above.
+        return playbackMediaItem(
+            uri,
+            title = event.title,
+            mediaId = CarMediaIds.forEvent(event.eventNumber),
+            castUri = url,
+        )
     }
 }
 
