@@ -1,0 +1,362 @@
+package com.livingpresence.inner.circle.squared
+
+import android.content.Context
+import android.os.Looper
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.MediaSession
+import androidx.media3.test.utils.FakeMediaSourceFactory
+import androidx.media3.test.utils.TestExoPlayerBuilder
+import androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil
+import androidx.test.core.app.ApplicationProvider
+import com.livingpresence.mediakit.ProbedRendition
+import com.livingpresence.mediakit.RenditionTier
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The phone's background swap: the audio-only chunklist while the player screen is
+ * hidden, the ladder again when it is seen, and what happens around a car taking over.
+ */
+@UnstableApi
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class BackgroundAudioPolicyTest {
+
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private lateinit var player: ExoPlayer
+
+    /** Every resolution hands out new `w` tokens, as Wowza does. */
+    private var resolutions = 0
+    private var ladderAvailable = true
+
+    @Before
+    fun setUp() {
+        // Fake sources never touch the network, and prepare() still moves the player to
+        // BUFFERING, which is all the swap decisions look at.
+        player = TestExoPlayerBuilder(context).setMediaSourceFactory(FakeMediaSourceFactory()).build()
+    }
+
+    @After
+    fun tearDown() {
+        player.release()
+    }
+
+    // ── The decision, as pure functions ─────────────────────────────────────────
+
+    private val stream = ScreenStream(mediaId = "event:7", ladderUri = LADDER_0, audioOnlyUri = AUDIO_0)
+
+    private fun now(
+        uri: String? = LADDER_0,
+        mediaId: String? = "event:7",
+        state: Int = Player.STATE_READY,
+        positionMs: Long = 600_000,
+        durationMs: Long = 3_600_000,
+        isLive: Boolean = false,
+    ) = NowPlaying(mediaId, uri, state, positionMs, durationMs, isLive)
+
+    @Test
+    fun hiddenTheLadderDropsToTheAudioChunklistWhereItWas() {
+        assertEquals(SwapDecision.AudioOnly(600_000), decideWhenHidden(stream, now()))
+    }
+
+    @Test
+    fun aLiveViewerAtTheEdgeStaysLiveAndOneBehindItKeepsTheirPlace() {
+        val atEdge = now(isLive = true, positionMs = 3_598_500, durationMs = 3_600_000)
+        val behind = now(isLive = true, positionMs = 1_200_000, durationMs = 3_600_000)
+        val unknownWindow = now(isLive = true, durationMs = C.TIME_UNSET)
+
+        assertEquals(SwapDecision.AudioOnly(null), decideWhenHidden(stream, atEdge))
+        assertEquals(SwapDecision.AudioOnly(1_200_000), decideWhenHidden(stream, behind))
+        assertNull(resumePositionMs(unknownWindow))
+    }
+
+    @Test
+    fun withNoAudioRenditionHidingOnlyStopsVideoDecode() {
+        val download = ScreenStream(mediaId = "event:7", ladderUri = DOWNLOAD, audioOnlyUri = null)
+
+        assertEquals(SwapDecision.DisableVideoTrack, decideWhenHidden(download, now(uri = DOWNLOAD)))
+        assertEquals(SwapDecision.RestoreVideoTrack, decideWhenVisible(download, now(uri = DOWNLOAD), null))
+    }
+
+    @Test
+    fun aFailedStoppedOrFinishedStreamIsNotRestartedInTheBackground() {
+        for (state in listOf(Player.STATE_IDLE, Player.STATE_ENDED)) {
+            assertEquals(SwapDecision.DisableVideoTrack, decideWhenHidden(stream, now(state = state)), "state $state")
+        }
+    }
+
+    @Test
+    fun hiddenTheScreenLeavesAnItemItDidNotSetAlone() {
+        val carsItem = now(uri = AUDIO_CAR, mediaId = "event:9")
+
+        assertEquals(SwapDecision.None, decideWhenHidden(stream, carsItem))
+        assertEquals(SwapDecision.None, decideWhenHidden(stream, now(uri = AUDIO_0)), "already swapped")
+    }
+
+    @Test
+    fun seenAgainTheLadderComesBackWhereTheAudioWas() {
+        assertEquals(SwapDecision.Ladder(900_000), decideWhenVisible(stream, now(uri = AUDIO_0, positionMs = 900_000), 600_000))
+        assertEquals(SwapDecision.RestoreVideoTrack, decideWhenVisible(stream, now(uri = LADDER_0), null), "back within the grace period")
+    }
+
+    @Test
+    fun seenAgainAfterTheCarPlayedTheSameEventTheLadderTakesOverAtTheCarsPosition() {
+        val carsItem = now(uri = AUDIO_CAR, mediaId = "event:7", positionMs = 1_500_000)
+
+        assertEquals(SwapDecision.Ladder(1_500_000), decideWhenVisible(stream, carsItem, handoffPositionMs = 600_000))
+    }
+
+    @Test
+    fun seenAgainAfterTheCarMovedToAnotherEventTheScreenReclaimsItsOwnWhereItLeftOff() {
+        val carsItem = now(uri = AUDIO_CAR, mediaId = "event:9", positionMs = 1_500_000)
+
+        assertEquals(SwapDecision.Ladder(600_000), decideWhenVisible(stream, carsItem, handoffPositionMs = 600_000))
+    }
+
+    @Test
+    fun seenAgainWithNothingToSwapOnlyRestoresVideo() {
+        assertEquals(SwapDecision.RestoreVideoTrack, decideWhenVisible(stream, now(uri = null, mediaId = null), 600_000))
+        assertEquals(
+            SwapDecision.RestoreVideoTrack,
+            decideWhenVisible(stream, now(uri = AUDIO_0, state = Player.STATE_IDLE), 600_000),
+            "a failed stream is the error overlay's to retry",
+        )
+    }
+
+    // ── The swapper against a real player ──────────────────────────────────────
+
+    private fun itemFor(uri: String): MediaItem = playbackMediaItem(uri = uri, title = "Spring concert", mediaId = "event:7")
+
+    private fun resolveLadder(): LadderMediaSourceBuilder.ItemResult {
+        resolutions++
+        if (!ladderAvailable) return LadderMediaSourceBuilder.ItemResult(DOWNLOAD, renditions = null)
+        return ladder(resolutions)
+    }
+
+    private fun swapper(initial: LadderMediaSourceBuilder.ItemResult = ladder(0)) = BackgroundAudioSwapper(
+        player = player,
+        initial = initial,
+        itemFor = ::itemFor,
+        resolveLadder = { resolveLadder() },
+    )
+
+    /** What the screen's own effect does before the policy starts. */
+    private fun Player.playScreenItem(uri: String = LADDER_0, positionMs: Long = 600_000) {
+        setMediaItem(itemFor(uri), positionMs)
+        prepare()
+    }
+
+    private val Player.uri: String? get() = currentMediaItem?.localConfiguration?.uri?.toString()
+    private val Player.videoDisabled: Boolean
+        get() = C.TRACK_TYPE_VIDEO in trackSelectionParameters.disabledTrackTypes
+
+    @Test
+    fun theSwapToAudioUsesFreshTokensAndKeepsTitleMediaIdAndPosition() = runTest {
+        player.playScreenItem(positionMs = 600_000)
+        val swapper = swapper()
+
+        swapper.onHidden()
+
+        assertEquals(audioUri(1), player.uri, "freshly resolved, not the token from playback start")
+        assertEquals("event:7", player.currentMediaItem?.mediaId)
+        assertEquals("Spring concert", player.currentMediaItem?.mediaMetadata?.title)
+        assertEquals(600_000, player.currentPosition)
+        assertFalse(player.videoDisabled)
+    }
+
+    @Test
+    fun theSwapBackResolvesTheLadderAgainAtTheCurrentPosition() = runTest {
+        player.playScreenItem(positionMs = 600_000)
+        val swapper = swapper()
+        swapper.onHidden()
+        player.seekTo(840_000)
+
+        swapper.onVisible()
+
+        assertEquals(ladderUri(2), player.uri)
+        assertEquals(840_000, player.currentPosition)
+        assertEquals("event:7", player.currentMediaItem?.mediaId)
+        assertEquals(2, resolutions)
+    }
+
+    @Test
+    fun withoutALadderBackgroundPlaybackFallsBackToDisablingVideo() = runTest {
+        player.playScreenItem(uri = DOWNLOAD)
+        val swapper = swapper(initial = LadderMediaSourceBuilder.ItemResult(DOWNLOAD, renditions = null))
+
+        swapper.onHidden()
+        assertEquals(DOWNLOAD, player.uri)
+        assertTrue(player.videoDisabled)
+        assertEquals(0, resolutions, "nothing to resolve for a download")
+
+        swapper.onVisible()
+        assertEquals(DOWNLOAD, player.uri)
+        assertFalse(player.videoDisabled)
+    }
+
+    @Test
+    fun aFailedResolutionKeepsTheLadderPlayingRatherThanRiskAStaleAudioToken() = runTest {
+        player.playScreenItem()
+        val swapper = swapper()
+        ladderAvailable = false
+
+        swapper.onHidden()
+
+        assertEquals(LADDER_0, player.uri)
+        assertTrue(player.videoDisabled)
+    }
+
+    @Test
+    fun aCarThatTookOverIsAnsweredWithVideoAndTheLadderOnReturn() = runTest {
+        player.playScreenItem()
+        val swapper = swapper()
+        swapper.onHidden()
+        // What CarLibraryCallback does for a car playing the same event from its list.
+        player.setVideoTrackDisabled(true)
+        player.setMediaItem(itemFor(AUDIO_CAR), 1_500_000)
+        player.prepare()
+
+        swapper.onVisible()
+
+        assertEquals(ladderUri(2), player.uri)
+        assertEquals(1_500_000, player.currentPosition)
+        assertFalse(player.videoDisabled, "video must not stay disabled after the car")
+    }
+
+    @Test
+    fun hidingAfterTheCarTookOverLeavesTheCarsItemAlone() = runTest {
+        player.setMediaItem(
+            playbackMediaItem(uri = AUDIO_CAR, title = "Another concert", mediaId = "event:9"),
+        )
+        player.prepare()
+        val swapper = swapper()
+
+        swapper.onHidden()
+
+        assertEquals(AUDIO_CAR, player.uri)
+        assertEquals(0, resolutions)
+    }
+
+    @Test
+    fun aShortTripAwayDoesNotSwapAndALongOneDoes() = runTest {
+        player.playScreenItem()
+        val visible = MutableStateFlow(true)
+        val job = launch { swapper().follow(visible, grace = 5.seconds) }
+        runCurrent()
+
+        visible.value = false
+        advanceTimeBy(4.seconds)
+        runCurrent()
+        visible.value = true
+        runCurrent()
+        assertEquals(LADDER_0, player.uri, "back from Recents within the grace period")
+        assertEquals(0, resolutions)
+
+        visible.value = false
+        advanceTimeBy(6.seconds)
+        runCurrent()
+        assertEquals(audioUri(1), player.uri)
+
+        visible.value = true
+        runCurrent()
+        assertEquals(ladderUri(2), player.uri)
+        job.cancel()
+    }
+
+    @Test
+    fun theFirstLookOnlyClearsAVideoFlagACarLeftBehind() = runTest {
+        player.setVideoTrackDisabled(true)
+        player.playScreenItem()
+        val job = launch { swapper().follow(MutableStateFlow(true)) }
+        runCurrent()
+
+        assertFalse(player.videoDisabled)
+        assertEquals(LADDER_0, player.uri)
+        assertEquals(0, resolutions)
+        job.cancel()
+    }
+
+    /**
+     * The screen drives the service's player through a [MediaController] in the same
+     * process. The decisions compare item URIs, so this checks that an item someone else
+     * set on the player (as the car does) reaches the controller with its URI, and that a
+     * swap made through the controller lands on the player.
+     */
+    @Test
+    fun throughAMediaControllerTheCarsItemIsVisibleAndTheSwapLands() = runTest {
+        val session = MediaSession.Builder(context, player).setId("background-audio-test").build()
+        val future = MediaController.Builder(context, session.token).buildAsync()
+        runMainLooperUntil { future.isDone }
+        val controller = future.get()
+        try {
+            controller.playScreenItem()
+            shadowOf(Looper.getMainLooper()).idle()
+            val swapper = BackgroundAudioSwapper(controller, ladder(0), ::itemFor) { resolveLadder() }
+
+            swapper.onHidden()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(audioUri(1), player.uri)
+
+            player.setVideoTrackDisabled(true)
+            player.setMediaItem(itemFor(AUDIO_CAR), 1_500_000)
+            player.prepare()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(AUDIO_CAR, controller.uri, "the controller sees the car's URI")
+
+            swapper.onVisible()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(ladderUri(2), player.uri)
+            assertFalse(player.videoDisabled)
+        } finally {
+            controller.release()
+            session.release()
+        }
+    }
+
+    private fun rendition(tier: RenditionTier, chunklistUri: String) = ProbedRendition(
+        tier = tier,
+        bandwidthBitsPerSecond = 1,
+        width = 0,
+        height = 0,
+        codecs = "",
+        chunklistUri = chunklistUri,
+    )
+
+    private fun ladder(token: Int) = LadderMediaSourceBuilder.ItemResult(
+        mediaItemUri = ladderUri(token),
+        renditions = listOf(
+            rendition(RenditionTier.P720, "https://streams.example/live/event7/chunklist_w$token.m3u8"),
+            rendition(RenditionTier.AUDIO, audioUri(token)),
+        ),
+    )
+
+    private companion object {
+        fun ladderUri(token: Int) = "data:application/x-mpegURL;base64,LADDER$token"
+        fun audioUri(token: Int) = "https://streams.example/live/event7_aac/chunklist_w$token.m3u8"
+
+        val LADDER_0 = ladderUri(0)
+        val AUDIO_0 = audioUri(0)
+        const val AUDIO_CAR = "https://streams.example/live/event7_aac/chunklist_wCAR.m3u8"
+        const val DOWNLOAD = "https://streams.example/live/event7_360p/playlist.m3u8"
+    }
+}

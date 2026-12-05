@@ -167,9 +167,11 @@ declaration needs a visibility modifier, or the build fails.
   drops audio-only variants from a multivariant playlist that also lists video
   ones (`HlsMediaPeriod`), and with video disabled it keeps loading the first
   variant (720p in the synthesized ladder) for its muxed audio. To download only
-  audio, play the `_aac` rendition's chunklist as its own playlist, as
-  `carPlaybackUri()` does for the car. `BackgroundAudioPolicy` still relies on
-  track disabling, so phone PiP and background playback save decode, not data.
+  audio, play the `_aac` rendition's chunklist as its own playlist. The car does
+  (`carPlaybackUri()`), and `BackgroundAudioPolicy` swaps the phone's item to it
+  while the player activity is stopped (PiP counts as visible), then back to a
+  freshly resolved ladder on return. Track disabling is left only as the fallback
+  for items with no ladder, such as downloads.
 - Captions never run for car playback: `CarLibraryCallback` closes the caption
   stream when a car starts an item, and the Android player passes
   `active = false` to `rememberCaptionController` while its activity is stopped.
