@@ -83,7 +83,7 @@ import kotlinx.coroutines.delay
 
 private const val APP_TAG = "InnerCircleSquared"
 private const val CONTROLS_AUTO_HIDE_MS = 3_000L
-private const val LIVE_EDGE_THRESHOLD_MS = 3_000L
+internal const val LIVE_EDGE_THRESHOLD_MS: Long = 3_000L
 
 
 /**
@@ -157,14 +157,24 @@ internal actual fun PlatformPlayerScreen(
     // failure. Re-reading the master playlist picks up the current token.
     var reloadToken by remember(url) { mutableIntStateOf(0) }
 
-    LaunchedEffect(url, reloadToken) {
-        itemResult = if (eventNumber != null) {
-            runCatching { mediaSourceBuilder.resolveForEvent(eventNumber, ladderResolver, fallbackUrl = url) }
-                .getOrNull()
-                ?: LadderMediaSourceBuilder.ItemResult(url, renditions = null)
-        } else {
-            LadderMediaSourceBuilder.ItemResult(url, renditions = null)
+    // Also called by BackgroundAudioPolicy, which resolves again around each swap for
+    // fresh tokens. Cancellation is let through so a swap that is called off mid-probe
+    // doesn't go on to play the fallback URL.
+    val resolveItem: suspend () -> LadderMediaSourceBuilder.ItemResult =
+        remember(url, mediaSourceBuilder, ladderResolver) {
+            {
+                eventNumber
+                    ?.let { event ->
+                        runCatchingNonCancellation {
+                            mediaSourceBuilder.resolveForEvent(event, ladderResolver, fallbackUrl = url)
+                        }.getOrNull()
+                    }
+                    ?: LadderMediaSourceBuilder.ItemResult(url, renditions = null)
+            }
         }
+
+    LaunchedEffect(url, reloadToken) {
+        itemResult = resolveItem()
     }
 
     val resolvedItem = itemResult
@@ -181,6 +191,7 @@ internal actual fun PlatformPlayerScreen(
         eventNumber = eventNumber,
         reloadToken = reloadToken,
         onReload = { reloadToken += 1 },
+        resolveLadder = resolveItem,
         captionsAvailable = captionsAvailable,
         onClose = onClose,
     )
@@ -195,6 +206,7 @@ private fun ExoPlayerScreen(
     eventNumber: Int?,
     reloadToken: Int,
     onReload: () -> Unit,
+    resolveLadder: suspend () -> LadderMediaSourceBuilder.ItemResult,
     captionsAvailable: Boolean,
     onClose: () -> Unit,
 ) {
@@ -387,12 +399,17 @@ private fun ExoPlayerScreen(
         showStats = false
     }
 
-    // Backgrounding policy (per plan Scrutiny #9): when the app is backgrounded
-    // / in PiP, the video surface is gone but audio keeps playing. With muxed
-    // HLS, disabling the video renderer alone would keep downloading full-bitrate
-    // segments; constraining track selection to the ladder's audio-only tier
-    // cuts the stream to ~51 kbps. On return to foreground, restore video.
-    BackgroundAudioPolicy(player = player, isVideoVisible = !HostBridge.inPipState.value)
+    // While the activity is stopped (PiP still shows video, so it counts as seen), the
+    // service plays the `_aac` chunklist instead of the ladder, and swaps back on return.
+    // Declared after the setMediaItem effect above, which therefore runs first.
+    BackgroundAudioPolicy(
+        player = player,
+        ladderUri = resolvedMediaItemUri,
+        renditions = renditions,
+        sourceUrl = url,
+        reloadToken = reloadToken,
+        resolveLadder = resolveLadder,
+    )
 
     val playbackError = rememberErrorState(player).error
     Box(

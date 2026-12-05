@@ -134,8 +134,14 @@ internal fun <T> List<T>.browsePage(page: Int, pageSize: Int): List<T> {
  * With no ladder (offline, playing a download from the cache; or a stream with no
  * siblings) the resolved URI is all there is, and the car plays it with video disabled.
  */
-internal fun LadderMediaSourceBuilder.ItemResult.carPlaybackUri(): String =
-    renditions?.firstOrNull { it.isAudioOnly }?.chunklistUri ?: mediaItemUri
+internal fun LadderMediaSourceBuilder.ItemResult.carPlaybackUri(): String = audioOnlyUri() ?: mediaItemUri
+
+/**
+ * The audio-only rendition's own chunklist, or null with no ladder. The car plays it, and
+ * the phone swaps to it while its player screen is hidden ([BackgroundAudioPolicy]).
+ */
+internal fun LadderMediaSourceBuilder.ItemResult.audioOnlyUri(): String? =
+    renditions?.firstOrNull { it.isAudioOnly }?.chunklistUri
 
 /**
  * Turns a feed entry into a playable item for the car: the ladder is resolved the way
@@ -211,7 +217,7 @@ internal class CarLibraryCallback(
      * no screen to show the captions on.
      */
     private fun handOverToCar(player: androidx.media3.common.Player) {
-        player.disableVideo()
+        player.setVideoTrackDisabled(true)
         stopCaptions()
     }
 
@@ -330,14 +336,8 @@ internal class CarLibraryCallback(
     }
 }
 
-private fun androidx.media3.common.Player.disableVideo() {
-    trackSelectionParameters = trackSelectionParameters.buildUpon()
-        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
-        .build()
-}
-
 /** [runCatching] that lets cancellation through, so a cancelled browse stays cancelled. */
-private inline fun <T> runCatchingNonCancellation(block: () -> T): Result<T> =
+internal inline fun <T> runCatchingNonCancellation(block: () -> T): Result<T> =
     try {
         Result.success(block())
     } catch (e: CancellationException) {

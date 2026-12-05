@@ -2,29 +2,280 @@ package com.livingpresence.inner.circle.squared
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import com.livingpresence.mediakit.ProbedRendition
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
- * Backgrounding policy (plan.md Scrutiny #9): with muxed HLS (video+audio in
- * the same TS segments), disabling the video renderer stops *decode* but not
- * *download* — the muxed segments keep streaming at full bitrate. Instead, when
- * the video is no longer visible (PiP without video, or background), we
- * constrain track selection so the player drops to the ladder's audio-only tier
- * (~51 kbps vs ~1 Mbps), real savings while the [MediaSession] keeps audio going.
+ * Backgrounding policy: while the player screen can't be seen, the service player
+ * downloads only the audio.
  *
- * When video becomes visible again, the video track is re-enabled and ABR
- * resumes.
+ * Disabling the video track doesn't get there. ExoPlayer drops the audio-only variants
+ * from a multivariant playlist that also lists video variants ("likely to be audio
+ * only", in `HlsMediaPeriod`). With video disabled it keeps loading the first variant,
+ * which in the synthesized ladder is 720p, just for the audio muxed into it: about
+ * 1 Mbps downloaded and never decoded. So while the screen is hidden this swaps the item
+ * to the `_aac` rendition's chunklist, played as its own media playlist (~51 kbps, as
+ * [carPlaybackUri] does for the car), and swaps back to the ladder when it is seen again.
  *
- * Note: in PiP the video surface *is* usually still shown, so [isVideoVisible]
- * controls whether we constrain — the caller passes the actual visibility.
+ * - **Seen** means the activity is at least started: resumed, or paused in PiP, which
+ *   shows video on Android. Stopped is a locked phone, another app in front, or a
+ *   dismissed PiP window.
+ * - The lifecycle is followed from a coroutine, not from a state read in composition.
+ *   On `ON_STOP` the window recomposer stops broadcasting frames, and with the screen
+ *   off a recomposition can wait until it turns back on.
+ * - The swap to audio waits [BACKGROUND_SWAP_GRACE], so a trip to Recents and back
+ *   doesn't re-buffer the stream twice. The swap back happens at once.
+ * - Both swaps resolve the ladder again first. The synthesized playlist pins Wowza's
+ *   per-session `w` chunklist tokens, and none of the URLs the swap needs were fetched
+ *   since the last resolution: ExoPlayer never loads the dropped `_aac` variant, and
+ *   the video variants sit idle while the audio plays.
+ * - Position carries over as the window position. The siblings are segment-aligned
+ *   nDVR playlists that grow from the same start, so a position means the same moment
+ *   in each. A viewer at the live edge goes to the new item's live edge instead.
+ * - With no audio rendition (a download played offline, a stream with no ladder), or
+ *   when the resolution fails, it falls back to disabling the video track, which saves
+ *   decode but not data.
+ * - Android Auto may take playback over while the screen is hidden. `handOverToCar`
+ *   disables video and the car plays its own audio-only item. Back on screen, video is
+ *   enabled again and the screen's ladder replaces the car's item: at the car's position
+ *   when it plays the same event, or where the screen left off when the car moved to
+ *   another one, because the screen on display is still this event's.
  */
 @Composable
-internal fun BackgroundAudioPolicy(player: Player, isVideoVisible: Boolean) {
-    LaunchedEffect(player, isVideoVisible) {
-        player.trackSelectionParameters = player.trackSelectionParameters
-            .buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !isVideoVisible)
-            .build()
+internal fun BackgroundAudioPolicy(
+    player: Player,
+    ladderUri: String,
+    renditions: List<ProbedRendition>?,
+    sourceUrl: String,
+    reloadToken: Int,
+    resolveLadder: suspend () -> LadderMediaSourceBuilder.ItemResult,
+) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val currentResolveLadder by rememberUpdatedState(resolveLadder)
+    // Keyed like the screen's own setMediaItem effect, which runs first: a reload sets a
+    // new item from scratch, and the swapper starts over from it.
+    LaunchedEffect(player, ladderUri, renditions, sourceUrl, reloadToken, lifecycle) {
+        BackgroundAudioSwapper(
+            player = player,
+            initial = LadderMediaSourceBuilder.ItemResult(ladderUri, renditions),
+            itemFor = { uri -> playbackMediaItem(uri = uri, sourceUrl = sourceUrl) },
+            resolveLadder = { currentResolveLadder() },
+        ).follow(lifecycle.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) })
     }
+}
+
+/** How long the screen stays hidden before the stream drops to audio only. */
+internal val BACKGROUND_SWAP_GRACE: Duration = 5.seconds
+
+/** The screen's stream: the ladder it shows, and the audio-only chunklist it hides behind. */
+internal data class ScreenStream(
+    val mediaId: String?,
+    val ladderUri: String,
+    val audioOnlyUri: String?,
+) {
+    companion object {
+        fun of(result: LadderMediaSourceBuilder.ItemResult, mediaId: String?): ScreenStream =
+            ScreenStream(mediaId, ladderUri = result.mediaItemUri, audioOnlyUri = result.audioOnlyUri())
+    }
+}
+
+/** What the service player has loaded, as far as the swap decision needs to know. */
+internal data class NowPlaying(
+    val mediaId: String?,
+    val uri: String?,
+    val playbackState: Int,
+    val positionMs: Long,
+    val durationMs: Long,
+    val isLive: Boolean,
+)
+
+internal fun Player.nowPlaying(): NowPlaying {
+    val item = currentMediaItem
+    return NowPlaying(
+        mediaId = item?.mediaId?.takeIf { it.isNotEmpty() },
+        uri = item?.localConfiguration?.uri?.toString(),
+        playbackState = playbackState,
+        positionMs = currentPosition,
+        durationMs = duration,
+        isLive = isCurrentMediaItemLive,
+    )
+}
+
+internal sealed interface SwapDecision {
+    /** Leave the player alone: what it plays isn't the screen's to change. */
+    data object None : SwapDecision
+
+    /** No audio-only item to swap to: stop decoding video, at least. */
+    data object DisableVideoTrack : SwapDecision
+
+    /** The ladder is still loaded: just make sure video is on. */
+    data object RestoreVideoTrack : SwapDecision
+
+    /** Play the audio-only chunklist from [startPositionMs]; null is the live edge. */
+    data class AudioOnly(val startPositionMs: Long?) : SwapDecision
+
+    /** Play the ladder again from [startPositionMs]; null is the default position. */
+    data class Ladder(val startPositionMs: Long?) : SwapDecision
+}
+
+/** What to do once the screen has been hidden for the grace period. */
+internal fun decideWhenHidden(stream: ScreenStream, now: NowPlaying): SwapDecision = when {
+    // The car (or anyone else) already replaced the item: it is playing audio only.
+    now.uri != stream.ladderUri -> SwapDecision.None
+    stream.audioOnlyUri == null -> SwapDecision.DisableVideoTrack
+    // An idle player is one that failed or was stopped, and an ended one has nothing
+    // left to download. Swapping either would restart loading in the background.
+    now.playbackState != Player.STATE_BUFFERING && now.playbackState != Player.STATE_READY ->
+        SwapDecision.DisableVideoTrack
+    else -> SwapDecision.AudioOnly(resumePositionMs(now))
+}
+
+/**
+ * What to do when the screen is seen again. [handoffPositionMs] is where the screen's
+ * stream was when it was hidden, for a car that has since moved to another item.
+ */
+internal fun decideWhenVisible(
+    stream: ScreenStream,
+    now: NowPlaying,
+    handoffPositionMs: Long?,
+): SwapDecision = when {
+    now.uri == null && now.mediaId == null -> SwapDecision.RestoreVideoTrack
+    // Failed or stopped: the screen's error overlay and its Retry take it from here.
+    // Re-preparing on the user's behalf could start a stopped stream playing again.
+    now.playbackState == Player.STATE_IDLE -> SwapDecision.RestoreVideoTrack
+    now.uri == stream.ladderUri -> SwapDecision.RestoreVideoTrack
+    now.uri == stream.audioOnlyUri -> SwapDecision.Ladder(resumePositionMs(now))
+    stream.mediaId != null && now.mediaId == stream.mediaId -> SwapDecision.Ladder(resumePositionMs(now))
+    else -> SwapDecision.Ladder(handoffPositionMs)
+}
+
+/**
+ * The window position to resume [now] from in a sibling rendition, or null for the live
+ * edge: a live viewer within [liveEdgeThresholdMs] of it stays live, rather than falling
+ * behind by however long the swap took.
+ */
+internal fun resumePositionMs(now: NowPlaying, liveEdgeThresholdMs: Long = LIVE_EDGE_THRESHOLD_MS): Long? {
+    val position = now.positionMs.coerceAtLeast(0L)
+    if (!now.isLive) return position
+    if (now.durationMs == C.TIME_UNSET || now.durationMs <= 0L) return null
+    return if (position >= now.durationMs - liveEdgeThresholdMs) null else position
+}
+
+/**
+ * Carries out the policy described on [BackgroundAudioPolicy] for one screen item.
+ *
+ * Every decision is made twice around the network call: once to see whether a
+ * resolution is needed at all, and again after it against the player as it is then, so
+ * the position is current and a car that took over in the meantime is left alone. The
+ * player is changed only after the last suspension point, so a cancelled swap changes
+ * nothing.
+ */
+internal class BackgroundAudioSwapper(
+    private val player: Player,
+    initial: LadderMediaSourceBuilder.ItemResult,
+    /** The session item for a URI, with the screen's title and media ID whatever it plays. */
+    private val itemFor: (uri: String) -> MediaItem,
+    /** Resolves the ladder again for fresh `w` tokens. No renditions means no ladder. */
+    private val resolveLadder: suspend () -> LadderMediaSourceBuilder.ItemResult,
+) {
+    private val mediaId: String? = itemFor(initial.mediaItemUri).mediaId.takeIf { it.isNotEmpty() }
+    private var stream: ScreenStream = ScreenStream.of(initial, mediaId)
+    private var handoffPositionMs: Long? = null
+
+    /**
+     * Follows [visible] until cancelled. The first value only makes sure video is on, as
+     * the screen has just set its own item: that clears a flag a car left behind.
+     */
+    suspend fun follow(visible: Flow<Boolean>, grace: Duration = BACKGROUND_SWAP_GRACE) {
+        var firstLook = true
+        visible.distinctUntilChanged().collectLatest { isVisible ->
+            val first = firstLook
+            firstLook = false
+            if (isVisible) {
+                onVisible(firstLook = first)
+            } else {
+                delay(grace)
+                onHidden()
+            }
+        }
+    }
+
+    suspend fun onHidden() {
+        val fresh = if (decideWhenHidden(stream, player.nowPlaying()) is SwapDecision.AudioOnly) {
+            freshStream()
+        } else {
+            null
+        }
+        applyHidden(decideWhenHidden(stream, player.nowPlaying()), audioOnly = fresh)
+    }
+
+    suspend fun onVisible(firstLook: Boolean = false) {
+        val needsLadder = !firstLook &&
+            decideWhenVisible(stream, player.nowPlaying(), handoffPositionMs) is SwapDecision.Ladder
+        val fresh = if (needsLadder) freshStream() else null
+        player.setVideoTrackDisabled(false)
+        if (!needsLadder) return
+        val decision = decideWhenVisible(stream, player.nowPlaying(), handoffPositionMs)
+        if (decision !is SwapDecision.Ladder) return
+        // A failed resolution still has the ladder it started with. Its tokens may be
+        // stale, and if they are, the error overlay's Retry resolves from scratch.
+        val target = fresh ?: stream
+        stream = target
+        player.playFrom(itemFor(target.ladderUri), decision.startPositionMs)
+    }
+
+    private fun applyHidden(decision: SwapDecision, audioOnly: ScreenStream?) {
+        when (decision) {
+            is SwapDecision.AudioOnly -> {
+                handoffPositionMs = decision.startPositionMs
+                val audioUri = audioOnly?.audioOnlyUri
+                if (audioOnly == null || audioUri == null) {
+                    player.setVideoTrackDisabled(true)
+                } else {
+                    stream = audioOnly
+                    player.playFrom(itemFor(audioUri), decision.startPositionMs)
+                }
+            }
+            SwapDecision.DisableVideoTrack -> {
+                handoffPositionMs = resumePositionMs(player.nowPlaying())
+                player.setVideoTrackDisabled(true)
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun freshStream(): ScreenStream? =
+        resolveLadder().takeIf { it.renditions != null }?.let { ScreenStream.of(it, mediaId) }
+}
+
+/** Replaces the item, keeping play/pause as it was. A null position is the default one. */
+private fun Player.playFrom(item: MediaItem, startPositionMs: Long?) {
+    if (startPositionMs == null) {
+        setMediaItem(item, /* resetPosition = */ true)
+    } else {
+        setMediaItem(item, startPositionMs)
+    }
+    prepare()
+}
+
+/** Turns video decoding off or on, without a track reselection when nothing changes. */
+internal fun Player.setVideoTrackDisabled(disabled: Boolean) {
+    val parameters = trackSelectionParameters
+    if (parameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO) == disabled) return
+    trackSelectionParameters = parameters.buildUpon()
+        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, disabled)
+        .build()
 }
