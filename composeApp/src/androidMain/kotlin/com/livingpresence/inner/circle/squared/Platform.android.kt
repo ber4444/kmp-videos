@@ -244,11 +244,9 @@ private fun ExoPlayerScreen(
 
     // [reloadToken] is a key so a reload re-prepares even when re-resolving
     // handed back the same URI (a probe failure falls back to the plain URL).
+    // A screen recreated over a service that played on carries on where it is.
     LaunchedEffect(player, resolvedMediaItemUri, reloadToken) {
-        val item = playbackMediaItem(uri = resolvedMediaItemUri, sourceUrl = url)
-        player.setMediaItem(item)
-        player.prepare()
-        player.playWhenReady = true
+        player.openScreenItem(playbackMediaItem(uri = resolvedMediaItemUri, sourceUrl = url))
     }
     val state = rememberPlayerState(player)
     val videoZoom = remember(url) { VideoZoomState() }

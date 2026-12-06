@@ -305,7 +305,7 @@ internal class BackgroundAudioSwapper(
 }
 
 /** Replaces the item, keeping play/pause as it was. A null position is the default one. */
-private fun Player.playFrom(item: MediaItem, startPositionMs: Long?) {
+internal fun Player.playFrom(item: MediaItem, startPositionMs: Long?) {
     if (startPositionMs == null) {
         setMediaItem(item, /* resetPosition = */ true)
     } else {
