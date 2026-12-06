@@ -18,6 +18,7 @@ import com.livingpresence.mediakit.RenditionTier
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -283,6 +284,77 @@ class BackgroundAudioPolicyTest {
         job.cancel()
     }
 
+    /** Runs the coroutines due now and the player's posted callbacks, such as onEvents. */
+    private fun TestScope.settle() {
+        runCurrent()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    /** What CarLibraryCallback does for an event picked from the car's browse list. */
+    private fun Player.carPlays(mediaId: String) {
+        setVideoTrackDisabled(true)
+        setMediaItem(playbackMediaItem(uri = AUDIO_CAR, title = "Another concert", mediaId = mediaId))
+        prepare()
+    }
+
+    /**
+     * The sequence that showed the gap on a phone: an earlier lock and unlock, then the car
+     * picking another event while the player screen was in front. The screen used to
+     * reclaim its event where the lock had left it, minutes behind.
+     */
+    @Test
+    fun aCarThatTakesOverWhileTheScreenIsInFrontIsReclaimedWhereItTookOver() = runTest {
+        player.playScreenItem(positionMs = 600_000)
+        val visible = MutableStateFlow(true)
+        val job = launch { swapper().follow(visible, grace = 5.seconds) }
+        settle()
+        visible.value = false
+        advanceTimeBy(6.seconds)
+        settle()
+        visible.value = true
+        settle()
+        assertEquals(ladderUri(2), player.uri, "back from the earlier lock")
+        player.seekTo(1_200_000)
+        settle()
+
+        player.carPlays(mediaId = "event:9")
+        settle()
+        visible.value = false
+        advanceTimeBy(6.seconds)
+        settle()
+        assertEquals(AUDIO_CAR, player.uri, "hidden, the car's item is left alone")
+        visible.value = true
+        settle()
+
+        assertEquals(ladderUri(3), player.uri)
+        assertEquals(1_200_000, player.currentPosition, "where the car took over, not where the lock left it")
+        assertFalse(player.videoDisabled)
+        job.cancel()
+    }
+
+    @Test
+    fun aCarThatMovesOnWhileTheScreenIsHiddenIsReclaimedWhereTheAudioHadReached() = runTest {
+        player.playScreenItem(positionMs = 600_000)
+        val visible = MutableStateFlow(true)
+        val job = launch { swapper().follow(visible, grace = 5.seconds) }
+        settle()
+        visible.value = false
+        advanceTimeBy(6.seconds)
+        settle()
+        assertEquals(audioUri(1), player.uri)
+        player.seekTo(750_000) // the audio plays on in the pocket
+        settle()
+
+        player.carPlays(mediaId = "event:9")
+        settle()
+        visible.value = true
+        settle()
+
+        assertEquals(ladderUri(2), player.uri)
+        assertEquals(750_000, player.currentPosition)
+        job.cancel()
+    }
+
     @Test
     fun theFirstLookOnlyClearsAVideoFlagACarLeftBehind() = runTest {
         player.setVideoTrackDisabled(true)
@@ -327,6 +399,42 @@ class BackgroundAudioPolicyTest {
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals(ladderUri(2), player.uri)
             assertFalse(player.videoDisabled)
+        } finally {
+            controller.release()
+            session.release()
+        }
+    }
+
+    /**
+     * The takeover watch listens on the screen's [MediaController], so the car's replacement
+     * has to reach it as a discontinuity that still carries the old position.
+     */
+    @Test
+    fun throughAMediaControllerATakeoverIsSeenWithItsPosition() = runTest {
+        val session = MediaSession.Builder(context, player).setId("takeover-test").build()
+        val future = MediaController.Builder(context, session.token).buildAsync()
+        runMainLooperUntil { future.isDone }
+        val controller = future.get()
+        try {
+            controller.playScreenItem(positionMs = 900_000)
+            settle()
+            val visible = MutableStateFlow(true)
+            val swapper = BackgroundAudioSwapper(controller, ladder(0), ::itemFor) { resolveLadder() }
+            val job = launch { swapper.follow(visible, grace = 5.seconds) }
+            settle()
+
+            player.carPlays(mediaId = "event:9")
+            settle()
+            assertEquals(AUDIO_CAR, controller.uri)
+            visible.value = false
+            advanceTimeBy(6.seconds)
+            settle()
+            visible.value = true
+            settle()
+
+            assertEquals(ladderUri(1), player.uri)
+            assertEquals(900_000, player.currentPosition)
+            job.cancel()
         } finally {
             controller.release()
             session.release()

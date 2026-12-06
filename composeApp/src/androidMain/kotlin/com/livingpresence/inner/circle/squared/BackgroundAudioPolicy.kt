@@ -48,11 +48,11 @@ import kotlinx.coroutines.flow.map
  * - With no audio rendition (a download played offline, a stream with no ladder), or
  *   when the resolution fails, it falls back to disabling the video track, which saves
  *   decode but not data.
- * - Android Auto may take playback over while the screen is hidden. `handOverToCar`
- *   disables video and the car plays its own audio-only item. Back on screen, video is
- *   enabled again and the screen's ladder replaces the car's item: at the car's position
- *   when it plays the same event, or where the screen left off when the car moved to
- *   another one, because the screen on display is still this event's.
+ * - Android Auto may take playback over, with the screen hidden or in front. `handOverToCar`
+ *   disables video and the car plays its own audio-only item. Once the screen has been
+ *   hidden and is seen again, video is enabled and the screen's ladder replaces the car's
+ *   item: at the car's position when it plays the same event, or where the screen's stream
+ *   was when the car replaced it, because the screen on display is still this event's.
  */
 @Composable
 internal fun BackgroundAudioPolicy(
@@ -145,7 +145,7 @@ internal fun decideWhenHidden(stream: ScreenStream, now: NowPlaying): SwapDecisi
 
 /**
  * What to do when the screen is seen again. [handoffPositionMs] is where the screen's
- * stream was when it was hidden, for a car that has since moved to another item.
+ * stream was when something else replaced it, for a car that has moved to another event.
  */
 internal fun decideWhenVisible(
     stream: ScreenStream,
@@ -182,6 +182,12 @@ internal fun resumePositionMs(now: NowPlaying, liveEdgeThresholdMs: Long = LIVE_
  * the position is current and a car that took over in the meantime is left alone. The
  * player is changed only after the last suspension point, so a cancelled swap changes
  * nothing.
+ *
+ * While following, it also watches for anyone else replacing the screen's stream, as a car
+ * does from its browse list, and keeps where that stream was at that moment. That is where
+ * the screen reclaims its event if the car has moved to another one. The swap can't record
+ * it at the hide: the car may take over while the screen is in front, and an audio-only
+ * stream plays on after the hide until the car replaces it.
  */
 internal class BackgroundAudioSwapper(
     private val player: Player,
@@ -193,23 +199,56 @@ internal class BackgroundAudioSwapper(
 ) {
     private val mediaId: String? = itemFor(initial.mediaItemUri).mediaId.takeIf { it.isNotEmpty() }
     private var stream: ScreenStream = ScreenStream.of(initial, mediaId)
+
+    /** Where the screen's stream was when something else replaced it; null when it wasn't. */
     private var handoffPositionMs: Long? = null
+
+    /**
+     * The screen's stream as of the player's last events, while it is the current item.
+     * A replacement reports the old position but not whether that item was live, which
+     * decides whether reclaiming it should go to the live edge.
+     */
+    private var lastOwn: NowPlaying? = null
+
+    private val takeoverWatch = object : Player.Listener {
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            val own = lastOwn ?: return
+            // The swapper's own swaps replace one of the screen's items with another.
+            if (isOwn(player.nowPlaying())) return
+            handoffPositionMs = resumePositionMs(own.copy(positionMs = oldPosition.positionMs))
+            lastOwn = null
+        }
+
+        override fun onEvents(player: Player, events: Player.Events) {
+            lastOwn = player.nowPlaying().takeIf(::isOwn)
+        }
+    }
 
     /**
      * Follows [visible] until cancelled. The first value only makes sure video is on, as
      * the screen has just set its own item: that clears a flag a car left behind.
      */
     suspend fun follow(visible: Flow<Boolean>, grace: Duration = BACKGROUND_SWAP_GRACE) {
-        var firstLook = true
-        visible.distinctUntilChanged().collectLatest { isVisible ->
-            val first = firstLook
-            firstLook = false
-            if (isVisible) {
-                onVisible(firstLook = first)
-            } else {
-                delay(grace)
-                onHidden()
+        lastOwn = player.nowPlaying().takeIf(::isOwn)
+        player.addListener(takeoverWatch)
+        try {
+            var firstLook = true
+            visible.distinctUntilChanged().collectLatest { isVisible ->
+                val first = firstLook
+                firstLook = false
+                if (isVisible) {
+                    onVisible(firstLook = first)
+                } else {
+                    delay(grace)
+                    onHidden()
+                }
             }
+        } finally {
+            player.removeListener(takeoverWatch)
         }
     }
 
@@ -227,20 +266,24 @@ internal class BackgroundAudioSwapper(
             decideWhenVisible(stream, player.nowPlaying(), handoffPositionMs) is SwapDecision.Ladder
         val fresh = if (needsLadder) freshStream() else null
         player.setVideoTrackDisabled(false)
-        if (!needsLadder) return
-        val decision = decideWhenVisible(stream, player.nowPlaying(), handoffPositionMs)
-        if (decision !is SwapDecision.Ladder) return
-        // A failed resolution still has the ladder it started with. Its tokens may be
-        // stale, and if they are, the error overlay's Retry resolves from scratch.
-        val target = fresh ?: stream
-        stream = target
-        player.playFrom(itemFor(target.ladderUri), decision.startPositionMs)
+        if (needsLadder) {
+            val decision = decideWhenVisible(stream, player.nowPlaying(), handoffPositionMs)
+            if (decision is SwapDecision.Ladder) {
+                // A failed resolution still has the ladder it started with. Its tokens may be
+                // stale, and if they are, the error overlay's Retry resolves from scratch.
+                val target = fresh ?: stream
+                stream = target
+                player.playFrom(itemFor(target.ladderUri), decision.startPositionMs)
+            }
+        }
+        // Back on its own stream, the screen has nothing left to reclaim: a hand-off kept
+        // now would be stale by the time a car next takes over.
+        if (isOwn(player.nowPlaying())) handoffPositionMs = null
     }
 
     private fun applyHidden(decision: SwapDecision, audioOnly: ScreenStream?) {
         when (decision) {
             is SwapDecision.AudioOnly -> {
-                handoffPositionMs = decision.startPositionMs
                 val audioUri = audioOnly?.audioOnlyUri
                 if (audioOnly == null || audioUri == null) {
                     player.setVideoTrackDisabled(true)
@@ -249,13 +292,13 @@ internal class BackgroundAudioSwapper(
                     player.playFrom(itemFor(audioUri), decision.startPositionMs)
                 }
             }
-            SwapDecision.DisableVideoTrack -> {
-                handoffPositionMs = resumePositionMs(player.nowPlaying())
-                player.setVideoTrackDisabled(true)
-            }
+            SwapDecision.DisableVideoTrack -> player.setVideoTrackDisabled(true)
             else -> Unit
         }
     }
+
+    private fun isOwn(now: NowPlaying): Boolean =
+        now.uri != null && (now.uri == stream.ladderUri || now.uri == stream.audioOnlyUri)
 
     private suspend fun freshStream(): ScreenStream? =
         resolveLadder().takeIf { it.renditions != null }?.let { ScreenStream.of(it, mediaId) }
