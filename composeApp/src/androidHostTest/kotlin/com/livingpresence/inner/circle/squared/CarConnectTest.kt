@@ -16,6 +16,7 @@ import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -58,7 +59,10 @@ class CarConnectTest {
     private fun callback() = CarLibraryCallback(
         appPackageName = context.packageName,
         scope = CoroutineScope(Dispatchers.Unconfined),
-        catalog = CarCatalog(HttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) }), publishedFeed = { feed }),
+        catalog = CarCatalog(
+            HttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) }),
+            publishedFeed = MutableStateFlow(feed),
+        ),
         resolveItem = { event ->
             resolution.await()
             resolved += event.eventNumber
