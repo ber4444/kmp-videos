@@ -34,6 +34,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.google.android.gms.cast.MediaQueueItem
+import com.google.android.gms.cast.framework.CastContext
 
 private const val CAST_TAG = "InnerCircleSquared"
 
@@ -144,9 +145,15 @@ internal fun rememberDeviceInfo(player: Player): DeviceInfo {
  * The name of the device playback is routed to, when Media3 knows it. Null otherwise,
  * and on this device.
  */
+// DeviceInfo carries only a routingControllerId, not a name, so the name comes from the
+// Cast session. Main thread only, which composition is.
 @androidx.annotation.OptIn(UnstableApi::class)
-internal fun DeviceInfo.remoteDeviceName(): String? =
-    routingControllerName?.takeIf { isRemote && it.isNotBlank() }
+internal fun DeviceInfo.remoteDeviceName(): String? {
+    if (!isRemote) return null
+    return runCatching {
+        CastContext.getSharedInstance()?.sessionManager?.currentCastSession?.castDevice?.friendlyName
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+}
 
 /**
  * The Cast button for the player's top bar, in the bar's white.
