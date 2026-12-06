@@ -1,20 +1,25 @@
 package com.livingpresence.inner.circle.squared
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
+import androidx.core.os.BundleCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaBrowser
+import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionError
 import androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil
 import androidx.test.core.app.ApplicationProvider
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
 import com.livingpresence.inner.circle.squared.transcription.captionMenuOptions
 import com.livingpresence.mediakit.EventInfo
@@ -36,10 +41,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.IOException
 import java.util.concurrent.ExecutionException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -80,6 +87,7 @@ class CarMediaLibraryTest {
 
     private fun callback(
         catalog: CarCatalog = CarCatalog(FailingHttpClient, publishedFeed = MutableStateFlow(feed)),
+        openApp: PendingIntent? = null,
     ) = CarLibraryCallback(
         appPackageName = context.packageName,
         // Nothing here really suspends (fake feed, fake resolver), so every future
@@ -95,6 +103,7 @@ class CarMediaLibraryTest {
             )
         },
         lastPlayed = lastPlayed,
+        openApp = openApp,
         stopCaptions = { captionStops++ },
     )
 
@@ -159,6 +168,121 @@ class CarMediaLibraryTest {
     }
 
     /**
+     * Signed out with no public concerts, Android Auto used to show a bare "No items". The
+     * code is the one Media3 copies into the platform PlaybackState for a legacy browser,
+     * where Android Auto reads the message and the button.
+     */
+    @Test
+    fun aCarWithNothingToListIsToldToConnectOnThePhone() {
+        val openApp = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(Intent.ACTION_MAIN).setPackage(context.packageName),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val nothing = CarCatalog(FailingHttpClient, concertsManifestUrl = { "" }, publishedFeed = MutableStateFlow(emptyList()))
+
+        val children = callback(nothing, openApp).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
+
+        assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, children.resultCode)
+        val error = assertNotNull(children.sessionError)
+        assertEquals(CAR_NOTHING_TO_LIST_MESSAGE, error.message)
+        assertEquals(CAR_OPEN_APP_LABEL, error.extras.getString(MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT))
+        assertEquals(
+            openApp,
+            BundleCompat.getParcelable(error.extras, MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_INTENT_COMPAT, PendingIntent::class.java),
+        )
+        // The app's own browser gets the same answer; an untrusted one still learns nothing.
+        assertEquals(
+            SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED,
+            callback(nothing).onGetChildren(session, ownApp, CarMediaIds.ROOT, 0, 10, null).get().resultCode,
+        )
+        assertEquals(
+            SessionError.ERROR_PERMISSION_DENIED,
+            callback(nothing).onGetChildren(session, stranger, CarMediaIds.ROOT, 0, 10, null).get().resultCode,
+        )
+    }
+
+    @Test
+    fun withoutAnAppToOpenTheMessageHasNoButton() {
+        val nothing = CarCatalog(FailingHttpClient, concertsManifestUrl = { "" }, publishedFeed = MutableStateFlow(emptyList()))
+
+        val error = assertNotNull(
+            callback(nothing).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get().sessionError,
+        )
+
+        assertEquals(CAR_NOTHING_TO_LIST_MESSAGE, error.message)
+        assertFalse(error.extras.containsKey(MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_INTENT_COMPAT))
+        assertFalse(error.extras.containsKey(MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT))
+    }
+
+    @Test
+    fun publicConcertsStillListWhileSignedOut() {
+        val concerts = CarCatalog(
+            concertsClient(manifestBody = "$CONCERT_STREAM_URL | Night One"),
+            concertsManifestUrl = { CONCERTS_MANIFEST_URL },
+            publishedFeed = MutableStateFlow(emptyList()),
+        )
+
+        val children = callback(concerts).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
+
+        assertEquals(LibraryResult.RESULT_SUCCESS, children.resultCode)
+        assertEquals(listOf("Night One"), children.value.orEmpty().map { it.mediaMetadata.title.toString() })
+    }
+
+    @Test
+    fun anEmptyConcertsManifestAlsoAsksForTheConnection() {
+        val noConcerts = CarCatalog(
+            concertsClient(manifestBody = "# nothing scheduled\n"),
+            concertsManifestUrl = { CONCERTS_MANIFEST_URL },
+            publishedFeed = MutableStateFlow(emptyList()),
+        )
+
+        val children = callback(noConcerts).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
+
+        assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, children.resultCode)
+    }
+
+    /**
+     * [com.livingpresence.mediakit.ExtraVideoCatalog] reports a manifest it could not fetch
+     * (and never cached) as an empty list, so the car cannot tell that apart from no
+     * concerts. It asks for the connection then too, which the phone needs the network for.
+     */
+    @Test
+    fun anUnreachableConcertsManifestReadsAsNothingToList() {
+        val unreachable = CarCatalog(
+            FailingHttpClient,
+            concertsManifestUrl = { CONCERTS_MANIFEST_URL },
+            publishedFeed = MutableStateFlow(emptyList()),
+        )
+
+        val children = callback(unreachable).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
+
+        assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, children.resultCode)
+    }
+
+    @Test
+    fun aCatalogThatThrowsStaysAnIoError() {
+        val broken = CarCatalog(
+            FailingHttpClient,
+            concertsManifestUrl = { throw IOException("no route") },
+            publishedFeed = MutableStateFlow(emptyList()),
+        )
+
+        val children = callback(broken).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
+
+        assertEquals(SessionError.ERROR_IO, children.resultCode)
+    }
+
+    @Test
+    fun aPagePastTheEndOfTheFeedIsEmptyNotAnError() {
+        val children = callback().onGetChildren(session, androidAuto, CarMediaIds.ROOT, 1, Int.MAX_VALUE, null).get()
+
+        assertEquals(LibraryResult.RESULT_SUCCESS, children.resultCode)
+        assertEquals(emptyList(), children.value.orEmpty().toList())
+    }
+
+    /**
      * The bug this guards: on a cold start with no public concerts the car listed nothing,
      * and signing in on the phone never reached it until the car reconnected. Here a real
      * [MediaBrowser] stands in for the car (as the app's own package, which may browse).
@@ -187,7 +311,12 @@ class CarMediaLibraryTest {
         try {
             val browser = browserFuture.await()
             assertEquals(LibraryResult.RESULT_SUCCESS, browser.subscribe(CarMediaIds.ROOT, null).await().resultCode)
-            assertEquals(emptyList(), browser.rootChildIds(), "cold start, signed out, no concerts")
+            // Cold start, signed out, no concerts: the car is told to connect on the phone.
+            // The subscription survives the error, which is what lets the publish reach it.
+            browser.rootChildren().let { coldStart ->
+                assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, coldStart.resultCode)
+                assertEquals(CAR_NOTHING_TO_LIST_MESSAGE, coldStart.sessionError?.message)
+            }
             // Media3 notifies once on subscribing; only what follows a publish counts here.
             idleMainLooper()
             changed.clear()
@@ -196,14 +325,17 @@ class CarMediaLibraryTest {
             idleMainLooper()
 
             assertEquals(listOf(CarMediaIds.ROOT), changed)
-            assertEquals(listOf("event:42", "event:7"), browser.rootChildIds())
+            browser.rootChildren().let { signedIn ->
+                assertEquals(LibraryResult.RESULT_SUCCESS, signedIn.resultCode, "the message gives way to the feed")
+                assertEquals(listOf("event:42", "event:7"), signedIn.value?.map { it.mediaId })
+            }
 
             changed.clear()
             PublishedFeed.clear()
             idleMainLooper()
 
             assertEquals(listOf(CarMediaIds.ROOT), changed, "signing out must reach the car too")
-            assertEquals(emptyList(), browser.rootChildIds())
+            assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, browser.rootChildren().resultCode)
         } finally {
             watcher.cancel()
             MediaBrowser.releaseFuture(browserFuture)
@@ -317,18 +449,8 @@ class CarMediaLibraryTest {
 
     @Test
     fun aColdStartListsThePublicConcertsInTheConcertRange() = runTest {
-        val manifestUrl = "https://tokens.example/v1/concerts/manifest.txt"
-        val streamUrl = "https://tokens.example/v1/concerts/1/playlist.m3u8"
-        val client = HttpClient(
-            MockEngine { request ->
-                when (request.url.toString()) {
-                    manifestUrl -> respond("$streamUrl | Night One")
-                    streamUrl -> respond(VOD_PLAYLIST)
-                    else -> respond("", HttpStatusCode.NotFound)
-                }
-            },
-        )
-        val catalog = CarCatalog(client, concertsManifestUrl = { manifestUrl }, publishedFeed = MutableStateFlow(emptyList()))
+        val client = concertsClient(manifestBody = "$CONCERT_STREAM_URL | Night One")
+        val catalog = CarCatalog(client, concertsManifestUrl = { CONCERTS_MANIFEST_URL }, publishedFeed = MutableStateFlow(emptyList()))
 
         val events = catalog.events()
 
@@ -356,8 +478,19 @@ class CarMediaLibraryTest {
         chunklistUri = chunklistUri,
     )
 
-    private fun MediaBrowser.rootChildIds(): List<String>? =
-        getChildren(CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).await().value?.map { it.mediaId }
+    private fun MediaBrowser.rootChildren(): LibraryResult<ImmutableList<MediaItem>> =
+        getChildren(CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).await()
+
+    /** Serves [manifestBody] at [CONCERTS_MANIFEST_URL] and a VOD playlist at [CONCERT_STREAM_URL]. */
+    private fun concertsClient(manifestBody: String) = HttpClient(
+        MockEngine { request ->
+            when (request.url.toString()) {
+                CONCERTS_MANIFEST_URL -> respond(manifestBody)
+                CONCERT_STREAM_URL -> respond(VOD_PLAYLIST)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        },
+    )
 
     /** Runs the main looper, which carries the session and browser messages, until [this] completes. */
     private fun <T> ListenableFuture<T>.await(): T {
@@ -373,6 +506,9 @@ class CarMediaLibraryTest {
     private companion object {
         /** Any request reaching the network fails the test's expectations loudly. */
         val FailingHttpClient = HttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) })
+
+        const val CONCERTS_MANIFEST_URL = "https://tokens.example/v1/concerts/manifest.txt"
+        const val CONCERT_STREAM_URL = "https://tokens.example/v1/concerts/1/playlist.m3u8"
 
         val VOD_PLAYLIST = """
             #EXTM3U

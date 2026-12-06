@@ -1,12 +1,15 @@
 package com.livingpresence.inner.circle.squared
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Bundle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
@@ -77,6 +80,11 @@ internal class CarCatalog(
      */
     val changes: Flow<Unit> = publishedFeed.drop(1).map { }
 
+    /**
+     * The published feed, or else the public concerts. Empty when neither has anything,
+     * which includes a concerts manifest that could not be fetched with no copy cached:
+     * [ExtraVideoCatalog] reports that as an empty list, not as a failure.
+     */
     suspend fun events(): List<EventInfo> {
         publishedFeed.value.takeIf { it.isNotEmpty() }?.let { return it }
         val manifestUrl = concertsManifestUrl()
@@ -90,6 +98,40 @@ internal class CarCatalog(
     }
 
     suspend fun find(eventNumber: Int): EventInfo? = events().firstOrNull { it.eventNumber == eventNumber }
+}
+
+/** What the car says in place of an empty list. See [nothingToListError]. */
+internal const val CAR_NOTHING_TO_LIST_MESSAGE: String = "Connect to Discord on your phone to see events"
+
+/** The label of the button under [CAR_NOTHING_TO_LIST_MESSAGE], which opens the app on the phone. */
+internal const val CAR_OPEN_APP_LABEL: String = "Open on phone"
+
+/**
+ * Why the car's list is empty, said in place of Android Auto's bare "No items".
+ *
+ * [CarCatalog.events] comes back empty only when the gallery has published nothing and
+ * there are no public concerts: a cold start signed out, say. Only signing in on the
+ * phone can fill the list then, so the car says so.
+ *
+ * The code is [SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED] because a legacy browser
+ * like Android Auto gets no error code with a list. Media3 copies this code (and only it
+ * and parental control) into the platform session's PlaybackState, as a non-fatal error
+ * that leaves playback alone, and Android Auto shows the message there in place of the
+ * list. Media3 clears it on the browser's next successful load, which
+ * [CarLibraryCallback.notifyFeedChanges] sets off by telling the car to reload when the
+ * gallery publishes.
+ *
+ * With [openApp], the error carries a resolution action: a button that opens the app on
+ * the phone. Android Auto runs a phone app's intent on the phone and has no way to show
+ * its activity on the car's screen, so the button never brings video to the dash.
+ */
+internal fun nothingToListError(openApp: PendingIntent?): SessionError {
+    val extras = Bundle()
+    if (openApp != null) {
+        extras.putString(MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT, CAR_OPEN_APP_LABEL)
+        extras.putParcelable(MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_INTENT_COMPAT, openApp)
+    }
+    return SessionError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, CAR_NOTHING_TO_LIST_MESSAGE, extras)
 }
 
 /** The browse root. Its children are the feed, played straight from the list. */
@@ -206,6 +248,8 @@ internal class CarLibraryCallback(
     private val catalog: CarCatalog,
     private val resolveItem: suspend (EventInfo) -> MediaItem,
     private val lastPlayed: LastPlayedStore,
+    /** Opens the app on the phone, from the car's empty-list message. See [nothingToListError]. */
+    private val openApp: PendingIntent? = null,
     private val stopCaptions: () -> Unit = { CaptionAudioRouter.get().disable() },
 ) : MediaLibrarySession.Callback {
 
@@ -231,15 +275,21 @@ internal class CarLibraryCallback(
      * [catalog] changes. Runs until cancelled.
      *
      * Without this a car keeps the list it loaded when it connected. On a cold start
-     * that is the public concerts, or "No items" when there are none, and signing in on
-     * the phone would not reach the car until it reconnected. A browser can subscribe
-     * only through [onGetItem] (Media3's default [onSubscribe] asks it), so untrusted apps
-     * are never subscribed. The [mayBrowse] check here keeps the rule visible where the
-     * notification goes out. The root is the only browsable node: event rows are
-     * playable leaves with no children of their own.
+     * that is the public concerts, or [nothingToListError] when there are none, and
+     * signing in on the phone would not reach the car until it reconnected. A browser can
+     * subscribe only through [onGetItem] (Media3's default [onSubscribe] asks it), so
+     * untrusted apps are never subscribed. The [mayBrowse] check here keeps the rule
+     * visible where the notification goes out. The root is the only browsable node:
+     * event rows are playable leaves with no children of their own.
+     *
+     * Each change also clears the empty-list message from the platform session. A car
+     * still subscribed reloads and gets it back if the list is still empty. One that
+     * disconnected while it showed would otherwise leave it in the PlaybackState until
+     * a car next loaded the list, for every other reader of that state to see.
      */
     suspend fun notifyFeedChanges(session: MediaLibrarySession) {
         catalog.changes.collect {
+            session.clearReplicatedLibraryError()
             session.getSubscribedControllers(CarMediaIds.ROOT)
                 .filter(::mayBrowse)
                 .forEach { browser ->
@@ -279,7 +329,12 @@ internal class CarLibraryCallback(
         return scope.listenableFuture {
             runCatchingNonCancellation { catalog.events() }.fold(
                 onSuccess = { events ->
-                    LibraryResult.ofItemList(events.map { it.toCarItem() }.browsePage(page, pageSize), params)
+                    if (events.isEmpty()) {
+                        LibraryResult.ofError(nothingToListError(openApp))
+                    } else {
+                        // A page past the end of a list is empty, which is not an error.
+                        LibraryResult.ofItemList(events.map { it.toCarItem() }.browsePage(page, pageSize), params)
+                    }
                 },
                 // The car shows its own "couldn't load" state for an error, where an
                 // empty list would claim there is nothing to listen to.
