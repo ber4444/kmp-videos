@@ -1,9 +1,10 @@
 # Google Cast — Implementation Plan
 
-> **Living document. Phase 1 code is written but has never been compiled or run.** It was
-> written in a session with no Android SDK (dl.google.com was not reachable). Check each
-> step off with a note when it is verified, so another session can resume. Read
-> "Open questions" before relying on any of it.
+> **Living document. Phase 1 code builds and its unit tests pass, but it has never run on
+> a device.** It was written in a session with no Android SDK (dl.google.com was not
+> reachable), and a later session fixed its one compile error. Check each step off with a
+> note when it is verified, so another session can resume. Read "Open questions" before
+> relying on any of it.
 
 ## Context / why
 
@@ -50,8 +51,8 @@ Reference: Google's Media3 Cast skill (`github.com/android/skills`,
   switcher exists only while the service plays. This also keeps `:composeApp` from adding
   public API for `:androidApp`.
 - **The phone while casting** (`DeviceInfo.playbackType == PLAYBACK_TYPE_REMOTE`):
-  - The video surface is replaced by "Playing on <device>"
-    (`DeviceInfo.routingControllerName`, or "your Cast device"). The surface is composed
+  - The video surface is replaced by "Playing on <device>" (the Cast session's
+    `CastDevice.friendlyName`, or "your Cast device"). The surface is composed
     again on return, which rebinds it to the local player.
   - Captions are unavailable. The recognizer hears the audio this device decodes, and the
     TV decodes its own. The stored caption choice comes back when playback returns.
@@ -68,12 +69,13 @@ Reference: Google's Media3 Cast skill (`github.com/android/skills`,
 
 ## Open questions (verify before relying on Phase 1)
 
-1. **Does it compile?** The API names come from the developer.android.com reference for
-   1.11.1, not from a build. One risk in particular: `CastStreamConverter` overrides a
-   method that returns `com.google.android.gms.cast.MediaQueueItem`. That compiles only
-   if `media3-cast` exposes Play services Cast as an `api` dependency. If it doesn't, add
-   `com.google.android.gms:play-services-cast-framework` at the version `media3-cast`
-   resolves to.
+1. **Does it compile?** Settled on 6 December 2026: yes, after one fix. The first build
+   failed because `DeviceInfo` has no `routingControllerName` in Media3 1.11.1, only a
+   `routingControllerId`. `remoteDeviceName()` now reads the name from the Cast session.
+   The risk this question was written for didn't happen: `CastStreamConverter` returns
+   `com.google.android.gms.cast.MediaQueueItem`, and that compiles with `media3-cast` as
+   the only Cast dependency, because it brings `play-services-cast-framework` (22.3.1) onto
+   the compile classpath.
 2. **CORS on the member streams.** The receiver is a web app on the TV that fetches the
    HLS itself, and Google's Cast docs require CORS headers for adaptive streams. This
    session could not open those docs to re-check, so confirm it there. The concert relay
@@ -109,8 +111,9 @@ Smaller guesses in the Phase 1 code. Each one is cheap to check once it builds:
 - **Picker state.** `CastButton` keys a `LaunchedEffect` on
   `MediaRouteButtonState.isPickerVisible`, which assumes it is Compose snapshot state. If
   it isn't, the controls can auto-hide while the device picker is open.
-- **Device name.** `DeviceInfo.routingControllerName` may not reach the player screen's
-  `MediaController`. The casting card then reads "Playing on your Cast device".
+- **Device name.** `remoteDeviceName()` reads `CastContext.getSharedInstance()`'s current
+  session, which assumes Media3's `Cast.initialize()` sets up the shared `CastContext`. If
+  it doesn't, the casting card reads "Playing on your Cast device".
 - **`MediaTransferReceiver`.** The manifest comment says MediaRouter only checks that the
   receiver is declared and that it receives nothing. That was written from memory.
 - **The receiver and Wowza HLS.** Untested: how the Default Media Receiver plays Wowza's
@@ -123,10 +126,10 @@ Smaller guesses in the Phase 1 code. Each one is cheap to check once it builds:
   `@androidx.annotation.OptIn(UnstableApi::class)`, as the rest of `androidMain` does.
   Lint has not been run.
 
-## Phase 1 — Cast from the player and the notification (written, unverified)
+## Phase 1 — Cast from the player and the notification (builds, not run on a device)
 
-- [ ] `gradle/libs.versions.toml`, `composeApp/build.gradle.kts`: `media3-cast` on the
-      shared `media3` version ref.
+- [x] `gradle/libs.versions.toml`, `composeApp/build.gradle.kts`: `media3-cast` on the
+      shared `media3` version ref. Resolves and builds (6 December 2026).
 - [ ] `CastSupport.kt` (new):
       - `CastSupport.sessionPlayer` and `isAvailable`;
       - `CastStreamConverter` and `MediaItem.forCast()`;
@@ -142,7 +145,7 @@ Smaller guesses in the Phase 1 code. Each one is cheap to check once it builds:
 - [ ] `Platform.android.kt`: the Cast button in the top bar, plus the remote-playback
       behaviour listed under Design.
 - [ ] `AndroidManifest.xml`: `MediaTransferReceiver`.
-- [ ] `CastSupportTest` (Robolectric, 4 tests):
+- [x] `CastSupportTest` (Robolectric, 4 tests), all passing locally (6 December 2026):
       - a ladder is cast as its stream URL, with metadata kept;
       - a car's audio-only item is cast with video;
       - an item with no stream URL is cast as it is;
@@ -155,12 +158,17 @@ Smaller guesses in the Phase 1 code. Each one is cheap to check once it builds:
 1. CI on the draft PR: `assembleDebug`, `:composeApp:testAndroidHostTest`,
    `:mediakit:apiCheck` (which should be unchanged, since `:mediakit` isn't touched).
 2. Locally:
-   - `./gradlew :composeApp:testAndroidHostTest --tests '*CastSupportTest*'`;
+   - `./gradlew :composeApp:testAndroidHostTest --tests '*CastSupportTest*'` (done
+     6 December 2026, with `assembleDebug`: both pass);
    - `./gradlew :androidApp:bundleRelease`, then install the minified build;
    - check that the merged manifest has `MediaTransferReceiver` and no unexpected new
      permissions from the Cast framework. If there are new permissions, list them in the
      privacy policy's "Permissions" section.
-3. On a phone on the same Wi-Fi as a Chromecast or Google TV:
+3. On a phone on the same Wi-Fi as a Chromecast or Google TV. A Google TV emulator can't
+   stand in for the TV. Senders find Cast devices by mDNS on the LAN, and an emulator sits
+   behind its own NAT. A phone emulator didn't find the Google TV emulator's receiver even
+   with the emulators' Wi-Fi linked (`-wifi-server-port`; see
+   github.com/kaeawc/auto-mobile/issues/18792).
    - [ ] The Cast button appears in the player's top bar, and the picker lists the device.
    - [ ] A member live event, a member recording, a concert and a manifest extra each
          play on the TV. A member stream that fails while a concert works points at
