@@ -177,9 +177,11 @@ declaration needs a visibility modifier, or the build fails.
   `CarAppService`). On connect, `CarLibraryCallback.onCarConnected` hands what
   the phone is playing to the car's audio-only item at the same position; while
   connected, an event the phone's screen opens is resolved to that item in
-  `onAddMediaItems`. The screen counts as hidden while connected (`screenSeen`),
-  so it takes its video back only once the car is gone and the screen is seen,
-  and it turns off auto-PiP.
+  `onAddMediaItems`. Android Auto takes the audio focus as it connects, which
+  pauses the player, so `CarFocusResume` plays on after a focus-loss pause within
+  5 s of the connection, before or after it, once per connection. The screen
+  counts as hidden while connected (`screenSeen`), so it takes its video back
+  only once the car is gone and the screen is seen, and it turns off auto-PiP.
 - **Disabling the video track does not reach the audio-only tier.** ExoPlayer
   drops audio-only variants from a multivariant playlist that also lists video
   ones (`HlsMediaPeriod`), and with video disabled it keeps loading the first

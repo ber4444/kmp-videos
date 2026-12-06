@@ -166,10 +166,11 @@ internal class PlaybackService : MediaLibraryService() {
         serviceScope.launch { callback.notifyChanges(librarySession) }
 
         // Plugged into Android Auto, the phone plays audio only: what it is showing goes to
-        // the car's audio-only item, as if the car had picked it. See CarProjection.
+        // the car's audio-only item, as if the car had picked it, and plays on through the
+        // pause Android Auto's audio focus causes. See CarProjection.
         CarProjection.watch(this)
         serviceScope.launch {
-            CarProjection.connected.collect { connected -> if (connected) callback.onCarConnected(player) }
+            player.followCarConnection(CarProjection.connected, callback::onCarConnected)
         }
     }
 

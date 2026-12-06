@@ -1,12 +1,15 @@
 package com.livingpresence.inner.circle.squared
 
 import android.content.Context
+import android.media.AudioManager
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.test.utils.FakeMediaSourceFactory
 import androidx.media3.test.utils.TestExoPlayerBuilder
+import androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance
 import androidx.test.core.app.ApplicationProvider
 import com.livingpresence.mediakit.EventInfo
 import io.ktor.client.HttpClient
@@ -16,13 +19,16 @@ import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -30,7 +36,8 @@ import kotlin.test.assertTrue
 
 /**
  * Plugging the phone into Android Auto while it plays: what the phone shows goes to the
- * car's audio-only item at the same position, as if the car had picked it.
+ * car's audio-only item at the same position, as if the car had picked it, and plays on
+ * through the pause Android Auto's audio focus causes.
  */
 @UnstableApi
 @RunWith(RobolectricTestRunner::class)
@@ -43,6 +50,9 @@ class CarConnectTest {
     private var connected = true
     private var captionStops = 0
     private val resolved = mutableListOf<Int>()
+    private val carConnection = MutableStateFlow(false)
+    private var nowMs = 0L
+    private var following: Job? = null
 
     /** Completes the car's resolution when the test says so; complete it up front to skip the wait. */
     private var resolution = CompletableDeferred<Unit>().apply { complete(Unit) }
@@ -54,6 +64,7 @@ class CarConnectTest {
 
     @After
     fun tearDown() {
+        following?.cancel()
         player.release()
     }
 
@@ -82,6 +93,33 @@ class CarConnectTest {
         player.setMediaItem(playbackMediaItem(uri = LADDER, title = "Spring concert", mediaId = mediaId), positionMs)
         player.prepare()
         player.playWhenReady = playing
+    }
+
+    /** The service's wiring: the car's connection feeds the hand-over and the focus resume. */
+    private fun followCar() {
+        val callback = callback()
+        following = CoroutineScope(Dispatchers.Unconfined).launch {
+            player.followCarConnection(carConnection, callback::onCarConnected, CarFocusResume(clock = { nowMs }))
+        }
+    }
+
+    /** The screen's ladder playing and holding the audio focus, as the service's player does. */
+    private fun screenPlaysWithFocus() {
+        player.setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus = */ true)
+        screenPlays(positionMs = 2_000, playing = true)
+        advance(player).untilState(Player.STATE_READY)
+    }
+
+    /** Another app takes the audio focus for good, as Android Auto does as it connects. */
+    private fun focusLost() {
+        val audioManager = context.getSystemService(AudioManager::class.java)
+        shadowOf(audioManager).lastAudioFocusRequest.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+        advance(player).untilPendingCommandsAreFullyHandled()
+    }
+
+    private fun connect() {
+        carConnection.value = true
+        advance(player).untilPendingCommandsAreFullyHandled()
     }
 
     @Test
@@ -161,6 +199,130 @@ class CarConnectTest {
 
         assertEquals(LADDER, player.uri)
         assertEquals(1_200_000, player.currentPosition)
+    }
+
+    @Test
+    fun aFocusLossJustBeforeTheConnectionPlaysOnInTheCar() {
+        followCar()
+        screenPlaysWithFocus()
+
+        focusLost()
+        assertFalse(player.playWhenReady, "the player pauses on the loss")
+        nowMs += 700
+        connect()
+
+        assertEquals(CAR_AUDIO, player.uri)
+        assertTrue(player.playWhenReady, "plays on with nobody pressing play")
+    }
+
+    @Test
+    fun aFocusLossJustAfterTheConnectionPlaysOnInTheCar() {
+        followCar()
+        screenPlaysWithFocus()
+
+        connect()
+        assertEquals(CAR_AUDIO, player.uri)
+        nowMs += 700
+        focusLost()
+
+        assertTrue(player.playWhenReady, "plays on with nobody pressing play")
+        assertEquals(CAR_AUDIO, player.uri)
+    }
+
+    @Test
+    fun aViewerWhoPausedBeforeConnectingStaysPaused() {
+        followCar()
+        screenPlaysWithFocus()
+        player.pause()
+        advance(player).untilPendingCommandsAreFullyHandled()
+
+        nowMs += 700
+        connect()
+
+        assertEquals(CAR_AUDIO, player.uri, "still handed over")
+        assertFalse(player.playWhenReady)
+    }
+
+    @Test
+    fun aFocusLossLongBeforeConnectingStaysPaused() {
+        followCar()
+        screenPlaysWithFocus()
+
+        focusLost()
+        nowMs += CarFocusResume.WINDOW_MS + 1
+        connect()
+
+        assertFalse(player.playWhenReady)
+    }
+
+    @Test
+    fun aFocusLossLongAfterConnectingStaysPaused() {
+        followCar()
+        screenPlaysWithFocus()
+
+        connect()
+        nowMs += CarFocusResume.WINDOW_MS + 1
+        focusLost()
+
+        assertFalse(player.playWhenReady)
+    }
+
+    @Test
+    fun aPauseForAnotherReasonRightAfterConnectingStaysPaused() {
+        followCar()
+        screenPlaysWithFocus()
+
+        connect()
+        nowMs += 700
+        player.pause()
+        advance(player).untilPendingCommandsAreFullyHandled()
+
+        assertFalse(player.playWhenReady)
+    }
+
+    @Test
+    fun itPlaysOnOnlyOnce() {
+        followCar()
+        screenPlaysWithFocus()
+
+        connect()
+        nowMs += 700
+        focusLost()
+        assertTrue(player.playWhenReady)
+        nowMs += 500
+        focusLost()
+
+        assertFalse(player.playWhenReady, "a second loss is left alone")
+    }
+
+    @Test
+    fun onlyAFocusLossNearAConnectionCounts() {
+        assertTrue(resumesAfterCarFocus(focusPausedAtMs = 1_000, connectedAtMs = 1_700, windowMs = 5_000))
+        assertTrue(resumesAfterCarFocus(focusPausedAtMs = 1_700, connectedAtMs = 1_000, windowMs = 5_000))
+        assertTrue(resumesAfterCarFocus(focusPausedAtMs = 0, connectedAtMs = 5_000, windowMs = 5_000), "at the edge")
+        assertFalse(resumesAfterCarFocus(focusPausedAtMs = 0, connectedAtMs = 5_001, windowMs = 5_000))
+        assertFalse(resumesAfterCarFocus(focusPausedAtMs = 5_001, connectedAtMs = 0, windowMs = 5_000))
+        assertFalse(resumesAfterCarFocus(focusPausedAtMs = null, connectedAtMs = 1_000, windowMs = 5_000))
+        assertFalse(resumesAfterCarFocus(focusPausedAtMs = 1_000, connectedAtMs = null, windowMs = 5_000))
+    }
+
+    @Test
+    fun eachConnectionPlaysOnOnceAndOtherPausesNeverDo() {
+        val resume = CarFocusResume(clock = { nowMs })
+        val focusLoss = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+
+        assertFalse(resume.onConnectionChanged(true))
+        assertFalse(resume.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST))
+        assertFalse(resume.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY))
+        assertTrue(resume.onPlayWhenReadyChanged(false, focusLoss))
+        assertFalse(resume.onPlayWhenReadyChanged(false, focusLoss), "once per connection")
+
+        assertFalse(resume.onConnectionChanged(false))
+        assertFalse(resume.onPlayWhenReadyChanged(false, focusLoss), "not connected")
+        nowMs += 60_000
+        assertFalse(resume.onConnectionChanged(true), "that loss is long past")
+        nowMs += 700
+        assertTrue(resume.onPlayWhenReadyChanged(false, focusLoss), "a new connection plays on again")
     }
 
     private companion object {
