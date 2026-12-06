@@ -33,9 +33,12 @@ buildscript {
                 // request down to 4.1.137 asks for artifacts that line never published.
                 requested.group == "io.netty" ->
                     if (requested.version.orEmpty().startsWith("4.1.")) useVersion("4.1.137.Final")
-                // AGP and Android Lint use the JRE artifact. 33.7.2 fixes CVE-2026-102554.
-                requested.group == "com.google.guava" && requested.name == "guava" &&
-                    requested.version.orEmpty().endsWith("-jre") -> useVersion("33.7.2-jre")
+                // Both flavors, each kept in its own — see the note in build.gradle.kts.
+                requested.group == "com.google.guava" && requested.name == "guava" -> {
+                    val version = requested.version.orEmpty()
+                    if (version.endsWith("-jre")) useVersion("33.7.2-jre")
+                    if (version.endsWith("-android")) useVersion("33.7.2-android")
+                }
                 requested.group == "org.bouncycastle" -> useVersion("1.85")
                 requested.group == "org.jsoup" -> useVersion("1.23.2")
                 requested.group.startsWith("com.fasterxml.jackson") -> useVersion("2.18.11")
