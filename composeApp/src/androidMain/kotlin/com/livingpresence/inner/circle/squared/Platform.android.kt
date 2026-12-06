@@ -241,6 +241,11 @@ private fun ExoPlayerScreen(
     val state = rememberPlayerState(player)
     val videoZoom = remember(url) { VideoZoomState() }
 
+    // Where the session is playing: here, or on a Cast device. While casting there is no
+    // video on this screen, so what works on the picture here (zoom, PiP, captions) is off.
+    val deviceInfo = rememberDeviceInfo(player)
+    val isRemote = deviceInfo.isRemote
+
     // Rotate-to-fullscreen toggle (offered for landscape content).
     val fullscreen = rememberFullscreenToggle()
 
@@ -251,10 +256,14 @@ private fun ExoPlayerScreen(
     // Captions run only while the player can be seen: resumed, or paused in PiP. A stopped
     // activity is a phone locked in a car mount, or in a pocket, while the service plays on,
     // and a caption stream there is billed for nothing.
+    // Casting takes the caption menu away. The recognizer hears the audio this device
+    // decodes, and a Cast device decodes its own, so a stream left open would send nothing.
+    // Concerts' rule covers it: unavailable sits on "No translation" and keeps the
+    // viewer's stored choice, which comes back when playback returns here.
     val lifecycleState by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
         .currentStateAsState()
     val captionController = rememberCaptionController(
-        available = captionsAvailable,
+        available = captionsAvailable && !isRemote,
         active = lifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED),
     )
 
@@ -266,6 +275,8 @@ private fun ExoPlayerScreen(
     // the control bar, so auto-hiding out from under it would close a list the viewer is
     // still reading — and it is long enough that three seconds is not enough to read it.
     var captionMenuOpen by remember(player) { mutableStateOf(false) }
+    // The same for the Cast device picker, a dialog opened from the same bar.
+    var castPickerOpen by remember(player) { mutableStateOf(false) }
 
     val canJumpToLive by remember(state, isScrubbing, sliderFraction) {
         derivedStateOf {
@@ -366,7 +377,7 @@ private fun ExoPlayerScreen(
         visible = showVideoControls,
         isScrubbing = isScrubbing,
         isPlaying = state.isPlaying,
-        menuOpen = captionMenuOpen,
+        menuOpen = captionMenuOpen || castPickerOpen,
         onHide = { showVideoControls = false },
     )
 
@@ -374,13 +385,15 @@ private fun ExoPlayerScreen(
     ImmersiveSystemBars(active = HostBridge.inPipState.value.let { !it })
 
     // Report video size + playing state for PiP params, and collapse controls in PiP.
+    // Casting reports "not playing": the activity auto-enters PiP only for playing video,
+    // and while casting the picture is on the TV, so PiP here would be an empty window.
     val pipController = LocalPipController.current
-    LaunchedEffect(state.videoSize, state.isPlaying) {
+    LaunchedEffect(state.videoSize, state.isPlaying, isRemote) {
         val size = state.videoSize
         if (size.width > 0 && size.height > 0) {
             pipController?.updateVideoSize(size.width, size.height)
         }
-        pipController?.setPlaying(state.isPlaying)
+        pipController?.setPlaying(state.isPlaying && !isRemote)
     }
     if (HostBridge.inPipState.value) {
         showVideoControls = false
@@ -392,7 +405,9 @@ private fun ExoPlayerScreen(
     // HLS, disabling the video renderer alone would keep downloading full-bitrate
     // segments; constraining track selection to the ladder's audio-only tier
     // cuts the stream to ~51 kbps. On return to foreground, restore video.
-    BackgroundAudioPolicy(player = player, isVideoVisible = !HostBridge.inPipState.value)
+    // A Cast device shows its own video whatever this screen does, so casting counts as
+    // visible: nothing here may trade the TV's picture for this device's data savings.
+    BackgroundAudioPolicy(player = player, isVideoVisible = !HostBridge.inPipState.value || isRemote)
 
     val playbackError = rememberErrorState(player).error
     Box(
@@ -400,7 +415,7 @@ private fun ExoPlayerScreen(
             .fillMaxSize()
             .clipToBounds()
             .onSizeChanged { videoZoom.updateBounds(it.toSize(), videoZoom.contentSize) }
-            .videoZoomGestures(videoZoom, enabled = !HostBridge.inPipState.value)
+            .videoZoomGestures(videoZoom, enabled = !HostBridge.inPipState.value && !isRemote)
             .background(Color.Black),
     ) {
         BoxWithConstraints(
@@ -436,19 +451,32 @@ private fun ExoPlayerScreen(
                             }
                         },
                 ) {
-                    PlayerSurface(
-                        player = player,
-                        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-                        modifier = Modifier.fillMaxSize().graphicsLayer {
-                            // Transform only the video child: the enclosing box
-                            // keeps stable layout bounds for the PiP source hint.
-                            // Read zoom here to avoid recomposing on every move.
-                            val inPip = HostBridge.inPipState.value
-                            scaleX = if (inPip) 1f else videoZoom.scale
-                            scaleY = scaleX
-                            translationX = if (inPip) 0f else videoZoom.offset.x
-                            translationY = if (inPip) 0f else videoZoom.offset.y
-                        },
+                    // Composed only while playing here. When playback comes back from a
+                    // Cast device the surface is composed fresh, which hands it to the
+                    // local player again; one kept across the move would stay attached to
+                    // nothing and show black.
+                    if (!isRemote) {
+                        PlayerSurface(
+                            player = player,
+                            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                // Transform only the video child: the enclosing box
+                                // keeps stable layout bounds for the PiP source hint.
+                                // Read zoom here to avoid recomposing on every move.
+                                val inPip = HostBridge.inPipState.value
+                                scaleX = if (inPip) 1f else videoZoom.scale
+                                scaleY = scaleX
+                                translationX = if (inPip) 0f else videoZoom.offset.x
+                                translationY = if (inPip) 0f else videoZoom.offset.y
+                            },
+                        )
+                    }
+                }
+
+                if (isRemote) {
+                    CastingCard(
+                        deviceName = deviceInfo.remoteDeviceName(),
+                        modifier = Modifier.align(Alignment.Center),
                     )
                 }
 
@@ -462,8 +490,9 @@ private fun ExoPlayerScreen(
                     }
                 }
 
-                // Buffering spinner while the first frame hasn't rendered.
-                if (!state.firstFrameRendered && playbackError == null) {
+                // Buffering spinner while the first frame hasn't rendered. Never while
+                // casting: frames render on the Cast device, so none ever arrives here.
+                if (!state.firstFrameRendered && playbackError == null && !isRemote) {
                     CircularProgressIndicator(
                         modifier = Modifier.align(Alignment.Center),
                         color = Color.White,
@@ -528,6 +557,11 @@ private fun ExoPlayerScreen(
                                     // to take the controls with it or nothing appears.
                                     onCaptionsShown = { showVideoControls = false },
                                     onCaptionMenuOpenChange = { captionMenuOpen = it },
+                                    trailingControls = {
+                                        if (CastSupport.isAvailable) {
+                                            CastButton(onPickerVisibleChange = { castPickerOpen = it })
+                                        }
+                                    },
                                     onToggleStats = { showStats = !showStats },
                                     qualityMenu = {
                                         QualityMenu(

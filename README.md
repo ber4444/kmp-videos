@@ -53,6 +53,13 @@ and [Apple TestFlight](https://testflight.apple.com/join/YBHu9W7V)
 - **Background & Picture-in-Picture.** Playback is owned by a `MediaSession`
   service (surviving config changes), with PiP aspect-clamped for vertical video
   and background audio constrained to the low-bitrate audio-only tier.
+- **Cast to a TV (Android).** A Cast button in the player's top bar, and the media
+  notification's output switcher, move playback to a Chromecast, Google TV or TV
+  with Cast built in, using Google's Default Media Receiver. The TV plays the
+  stream's own URL rather than the synthesized ladder, which is a `data:` URI only
+  the phone can read, so it gets just the renditions the server advertises.
+  Captions are off while casting, because the TV decodes the audio and the phone
+  hears nothing to transcribe.
 - **Remotely-curated extras.** Beyond the numbered events the server exposes, the
   feed appends videos listed in a plain-text manifest fetched from outside the
   repository (a secret gist), whose URL `:server` issues per account. A
@@ -80,6 +87,7 @@ and [Apple TestFlight](https://testflight.apple.com/join/YBHu9W7V)
 | **Pillarboxing & Orientation Handling** | ✅ | ✅ | ✅ |
 | **Background Audio** (auto-shifts to audio-only tier) | ✅ | ✅ | ✅ |
 | **Picture-in-Picture (PiP)** | ✅ | ✅ | ✅ |
+| **Google Cast** (Media3 `CastPlayer`, Default Media Receiver) | ✅ | ❌ | ❌ |
 | **Remote Extras Manifest** (issued per account by `:server`) | ✅ | ✅ | ✅ |
 | **Offline HLS Downloads** | ✅ | ✅ | ❌ |
 | **Preview Disk Caching** (persisted between sessions) | ✅ | ✅ | ❌ |
@@ -144,7 +152,10 @@ it is **owned by a `MediaLibraryService`** in `composeApp/src/androidMain`, not 
 a composable, so it survives config changes and enables background audio/PiP. Its
 browse tree is also what Android Auto shows: in a car the app is an audio app that
 lists the feed and plays the ladder's audio-only tier. Android Auto runs no parked
-video apps, so video in the car is not an option there.
+video apps, so video in the car is not an option there. The session's player is
+that ExoPlayer wrapped in Media3's `CastPlayer`, which hands playback to a Cast
+device and back, so the player screen, the notification and the car all follow
+playback to the TV without knowing where it is.
 
 ### Explicit API mode
 

@@ -85,6 +85,13 @@
             </intent-filter>
         </service>
 
+        <!-- Lets the media notification's output switcher move playback to a Cast device
+             without opening the app, on Android 16 (API 36) and earlier. From API 37
+             Cast.initialize() registers with the system output switcher itself, but
+             minSdk is 24, so most devices still need this. MediaRouter only checks that
+             it is declared; it receives nothing, so it stays unexported. -->
+        <receiver android:name="androidx.mediarouter.media.MediaTransferReceiver" />
+
         <!-- Downloads bounded events over wifi (HlsDownloader via WorkManagerScheduler)
              into a SimpleCache shared with playback. -->
         <service

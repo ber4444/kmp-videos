@@ -34,6 +34,11 @@ import kotlinx.coroutines.cancel
  * It is a [MediaLibraryService] rather than a plain session service so Android Auto can
  * browse and play the feed: see [CarLibraryCallback]. The car binds it over
  * `android.media.browse.MediaBrowserService`, which is why the manifest exports it.
+ *
+ * The session's player is the ExoPlayer wrapped in a Cast player ([CastSupport]), so
+ * the Cast button and the notification's output switcher can move playback to a TV.
+ * Everything that talks to the session (the player screen, the car, the notification)
+ * follows playback there without knowing which device is playing.
  */
 internal class PlaybackService : MediaLibraryService() {
 
@@ -123,9 +128,11 @@ internal class PlaybackService : MediaLibraryService() {
 
         val client = createHttpClient().also { httpClient = it }
         val lastPlayed = LastPlayedStore.create(this)
+        val sessionPlayer = CastSupport.sessionPlayer(this, localPlayer = player)
         // Remember the feed entry that is playing, whoever started it, so the car's play
-        // button can bring it back after the playlist is gone.
-        player.addListener(
+        // button can bring it back after the playlist is gone. Registered on the session's
+        // player so it keeps listening while a Cast device plays.
+        sessionPlayer.addListener(
             object : Player.Listener {
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     mediaItem?.mediaId
@@ -142,7 +149,7 @@ internal class PlaybackService : MediaLibraryService() {
             lastPlayed = lastPlayed,
         )
 
-        val sessionBuilder = MediaLibrarySession.Builder(this, player, callback)
+        val sessionBuilder = MediaLibrarySession.Builder(this, sessionPlayer, callback)
         sessionActivityIntent?.let { sessionBuilder.setSessionActivity(it) }
         session = sessionBuilder.build()
     }

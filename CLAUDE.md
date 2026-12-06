@@ -163,6 +163,12 @@ declaration needs a visibility modifier, or the build fails.
   published (`PublishedFeed`) or, on a cold start, the public concerts. Test it
   with the Desktop Head Unit and Android Auto's "Unknown sources" developer
   setting; a Play build also needs the Android Auto form factor opted in.
+  Play Console's *Add form factor* menu (Advanced settings ▸ Form factors) didn't
+  list Android Auto until a bundle with the `com.google.android.gms.car.application`
+  meta-data had been uploaded to a track. Don't pick *Android Automotive OS* in its
+  place: that is for cars that run Android themselves, and it needs a dedicated
+  track and a bundle declaring `android.hardware.type.automotive`, which this app
+  doesn't have.
 - **Disabling the video track does not reach the audio-only tier.** ExoPlayer
   drops audio-only variants from a multivariant playlist that also lists video
   ones (`HlsMediaPeriod`), and with video disabled it keeps loading the first
@@ -173,6 +179,17 @@ declaration needs a visibility modifier, or the build fails.
 - Captions never run for car playback: `CarLibraryCallback` closes the caption
   stream when a car starts an item, and the Android player passes
   `active = false` to `rememberCaptionController` while its activity is stopped.
+  Nor while casting: the player passes `available = false` while the session's
+  `DeviceInfo` is remote, since the Cast device decodes the audio, not the phone.
+- **Cast plays the stream URL, not what the phone plays.** The session player is
+  the ExoPlayer wrapped in Media3's `CastPlayer` (`CastSupport.sessionPlayer`).
+  `CastStreamConverter` hands the receiver `MediaItem.RequestMetadata.mediaUri`,
+  which `playbackMediaItem(castUri = …)` sets to the feed entry's stream URL,
+  because the phone's own URI is a `data:` ladder or the car's `_aac` chunklist.
+  Anything new that builds playback items must pass `castUri`. The receiver fetches
+  the stream itself, so a stream host needs CORS that admits it (the concert relay
+  sends `*`). Cast is initialized from `PlaybackService`, not `Application`, so
+  `:composeApp` needs no new public API for it.
 - Captions run on Soniox only. Deepgram code still compiles, but nothing renders
   `CaptionProviderButton`. Re-enabling it would also mean updating
   `docs/privacy/`, which names Soniox alone.
