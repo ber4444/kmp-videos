@@ -344,6 +344,19 @@ To serve the production build from a static server:
 # serve composeApp/build/dist/wasmJs/productionExecutable/
 ```
 
+To publish the web build on Fly.io, create `apollo-videos-web` once, then run:
+```bash
+fly apps create apollo-videos-web
+tools/deploy_web.sh
+```
+The deployment script builds the production Wasm distribution, stages it with
+the Caddy static server, and deploys it using `web/fly.toml`. It uses Fly's
+remote builder, so a local Docker daemon is not needed. See [the server deploy
+guide](server/README.md#deploy) for configuring the token service used by web
+captions and the account feed. The Discord application must have
+`https://apollo-videos-web.fly.dev/` registered as an OAuth redirect URI; the
+token service CORS allowlist is already configured for this origin.
+
 ## Tests & SDK discipline
 ```bash
 ./gradlew :mediakit:jvmTest              # the pure-Kotlin SDK core (JVM)

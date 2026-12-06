@@ -29,10 +29,9 @@ primary_region = 'lax'
 
 [env]
   PORT = '8080'
-  # Browser origins allowed to call the endpoint. The native apps ignore CORS;
-  # this exists solely for the wasmJs build. Empty blocks every web origin — set
-  # it to wherever the web bundle is served from if that build needs captions.
-  ALLOWED_ORIGINS = ''
+  # Browser origin allowed to call the endpoint from the deployed wasmJs app.
+  # Native apps ignore CORS.
+  ALLOWED_ORIGINS = 'https://apollo-videos-web.fly.dev'
   # KEY_TTL_SECONDS, MAX_SESSION_SECONDS, RATE_LIMIT and RATE_LIMIT_REFILL_SECONDS
   # are deliberately absent: their defaults live in ServerConfig, next to the
   # comments explaining what each one bounds. Override here only to differ.
