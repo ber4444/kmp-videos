@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService.LibraryParams
@@ -134,8 +135,14 @@ internal fun <T> List<T>.browsePage(page: Int, pageSize: Int): List<T> {
  * With no ladder (offline, playing a download from the cache; or a stream with no
  * siblings) the resolved URI is all there is, and the car plays it with video disabled.
  */
-internal fun LadderMediaSourceBuilder.ItemResult.carPlaybackUri(): String =
-    renditions?.firstOrNull { it.isAudioOnly }?.chunklistUri ?: mediaItemUri
+internal fun LadderMediaSourceBuilder.ItemResult.carPlaybackUri(): String = audioOnlyUri() ?: mediaItemUri
+
+/**
+ * The audio-only rendition's own chunklist, or null with no ladder. The car plays it, and
+ * the phone swaps to it while its player screen is hidden ([BackgroundAudioPolicy]).
+ */
+internal fun LadderMediaSourceBuilder.ItemResult.audioOnlyUri(): String? =
+    renditions?.firstOrNull { it.isAudioOnly }?.chunklistUri
 
 /**
  * Turns a feed entry into a playable item for the car: the ladder is resolved the way
@@ -178,6 +185,15 @@ internal class LastPlayedStore(private val prefs: SharedPreferences) {
 }
 
 /**
+ * Whether connecting to a car takes over what the phone is playing: a stream that is loaded
+ * and still has video on. A car's own item has video off already, and so does the screen's
+ * fallback for a stream with no audio rendition.
+ */
+internal fun handsOverOnConnect(now: NowPlaying, videoTrackDisabled: Boolean): Boolean =
+    !videoTrackDisabled &&
+        (now.playbackState == Player.STATE_BUFFERING || now.playbackState == Player.STATE_READY)
+
+/**
  * The library side of [PlaybackService]: what a car may browse, how it turns a media ID
  * into a stream, and what "play" does when nothing is loaded.
  *
@@ -196,6 +212,7 @@ internal class CarLibraryCallback(
     private val resolveItem: suspend (EventInfo) -> MediaItem,
     private val lastPlayed: LastPlayedStore,
     private val stopCaptions: () -> Unit = { CaptionAudioRouter.get().disable() },
+    private val carConnected: () -> Boolean = { CarProjection.connected.value },
 ) : MediaLibrarySession.Callback {
 
     private fun isOwnApp(controller: MediaSession.ControllerInfo): Boolean =
@@ -206,12 +223,12 @@ internal class CarLibraryCallback(
 
     /**
      * Playback someone other than the app starts is for listening: no video decode, and no
-     * live captions. A caption session left on from the phone's player screen would
-     * otherwise keep streaming the car's audio to the recognizer, billed per minute, with
-     * no screen to show the captions on.
+     * live captions. So is all playback while the phone projects to a car. A caption session
+     * left on from the phone's player screen would otherwise keep streaming the car's audio
+     * to the recognizer, billed per minute, with no screen to show the captions on.
      */
     private fun handOverToCar(player: androidx.media3.common.Player) {
-        player.disableVideo()
+        player.setVideoTrackDisabled(true)
         stopCaptions()
     }
 
@@ -284,7 +301,9 @@ internal class CarLibraryCallback(
      * Only the app's own screen has a surface. An item anyone else starts is resolved to
      * the audio-only rendition ([carPlaybackUri]) and handed over with [handOverToCar].
      * The app's own items leave track selection and captions alone: the player screen
-     * owns both while it is up.
+     * owns both while it is up. Except while the phone projects to a car: then a feed
+     * event the screen opens becomes the car's item for it too, at the position the screen
+     * asked for, and anything else plays with video off.
      */
     override fun onAddMediaItems(
         mediaSession: MediaSession,
@@ -295,12 +314,48 @@ internal class CarLibraryCallback(
         if (needsResolving && !mayBrowse(controller)) {
             return Futures.immediateFailedFuture(SecurityException("Not allowed to play by media ID"))
         }
-        if (!isOwnApp(controller)) handOverToCar(mediaSession.player)
-        if (!needsResolving) return Futures.immediateFuture(mediaItems)
+        val ownInCar = isOwnApp(controller) && carConnected()
+        if (!isOwnApp(controller) || ownInCar) handOverToCar(mediaSession.player)
+        if (!needsResolving && !ownInCar) return Futures.immediateFuture(mediaItems)
         return scope.listenableFuture {
-            mediaItems.map { item -> item.takeIf { it.localConfiguration != null } ?: resolveById(item.mediaId) }
-                .toMutableList()
+            mediaItems.map { item ->
+                when {
+                    item.localConfiguration == null -> resolveById(item.mediaId)
+                    ownInCar -> carItemFor(item)
+                    else -> item
+                }
+            }.toMutableList()
         }
+    }
+
+    /**
+     * Android Auto started projecting. Whatever the phone is showing goes to the car as audio,
+     * as if the car had picked the same event: video and captions off at once, then the car's
+     * audio-only item at the same position. A player already on audio (video off, as on a
+     * car's item) or not playing anything is left alone.
+     */
+    fun onCarConnected(player: Player) {
+        val now = player.nowPlaying()
+        if (!handsOverOnConnect(now, player.videoTrackDisabled)) return
+        handOverToCar(player)
+        val mediaId = now.mediaId?.takeIf { CarMediaIds.eventNumberOf(it) != null } ?: return
+        scope.launch {
+            val item = runCatchingNonCancellation { resolveById(mediaId) }.getOrNull() ?: return@launch
+            // The viewer may have moved on, or the car gone, while the car's item resolved.
+            val current = player.nowPlaying()
+            if (current.uri != now.uri || !carConnected()) return@launch
+            player.playFrom(item, resumePositionMs(current))
+        }
+    }
+
+    /**
+     * The car's audio-only item for an [item] the app's own screen opened. With nothing to
+     * resolve, a video outside the feed or a download played offline, [item] plays as it is,
+     * with video already off.
+     */
+    private suspend fun carItemFor(item: MediaItem): MediaItem {
+        if (CarMediaIds.eventNumberOf(item.mediaId) == null) return item
+        return runCatchingNonCancellation { resolveById(item.mediaId) }.getOrDefault(item)
     }
 
     /**
@@ -330,14 +385,8 @@ internal class CarLibraryCallback(
     }
 }
 
-private fun androidx.media3.common.Player.disableVideo() {
-    trackSelectionParameters = trackSelectionParameters.buildUpon()
-        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
-        .build()
-}
-
 /** [runCatching] that lets cancellation through, so a cancelled browse stays cancelled. */
-private inline fun <T> runCatchingNonCancellation(block: () -> T): Result<T> =
+internal inline fun <T> runCatchingNonCancellation(block: () -> T): Result<T> =
     try {
         Result.success(block())
     } catch (e: CancellationException) {

@@ -241,6 +241,7 @@ kotlin {
             implementation(libs.media3.ui.compose)
             implementation(libs.media3.ui.compose.material3)
             implementation(libs.androidx.work.runtime.ktx)
+            implementation(libs.androidx.car.app)
             implementation(libs.splash.screen.support)
         }
         wasmJsMain.dependencies {

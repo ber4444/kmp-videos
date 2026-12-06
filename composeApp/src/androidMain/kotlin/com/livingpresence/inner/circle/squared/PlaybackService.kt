@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Owns the playback [ExoPlayer] + [MediaSession] so playback survives config
@@ -145,6 +146,13 @@ internal class PlaybackService : MediaLibraryService() {
         val sessionBuilder = MediaLibrarySession.Builder(this, player, callback)
         sessionActivityIntent?.let { sessionBuilder.setSessionActivity(it) }
         session = sessionBuilder.build()
+
+        // Plugged into Android Auto, the phone plays audio only: what it is showing goes to
+        // the car's audio-only item, as if the car had picked it. See CarProjection.
+        CarProjection.watch(this)
+        serviceScope.launch {
+            CarProjection.connected.collect { connected -> if (connected) callback.onCarConnected(player) }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
