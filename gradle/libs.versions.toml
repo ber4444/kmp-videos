@@ -15,6 +15,7 @@ kotlinx-coroutines-test = "1.11.0"
 ktor = "3.6.2"
 media3 = "1.11.1"
 androidx-work = "2.12.0"
+androidx-car-app = "1.7.0"
 kotlinx-serialization = "1.13.0"
 dokka = "2.3.0"
 kover = "0.9.11"
@@ -63,6 +64,10 @@ kotlincrypto-sha2 = { module = "org.kotlincrypto.hash:sha2", version.ref = "kotl
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 splash-screen-support = "androidx.core:core-splashscreen:1.2.0"
 androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "androidx-work" }
+# Only for CarConnection, which tells whether Android Auto is projecting. The app is a
+# media app in the car and declares no CarAppService; the library adds two
+# non-exported components and a <queries> entry for Android Auto's state provider.
+androidx-car-app = { module = "androidx.car.app:app", version.ref = "androidx-car-app" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
 kotlin-test-annotations = { module = "org.jetbrains.kotlin:kotlin-test-annotations-common", version.ref = "kotlin" }
 media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }

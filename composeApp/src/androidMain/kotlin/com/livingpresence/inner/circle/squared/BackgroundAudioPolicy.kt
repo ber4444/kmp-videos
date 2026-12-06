@@ -15,6 +15,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -45,9 +46,11 @@ import kotlinx.coroutines.flow.map
  * - With no audio rendition (a download played offline, a stream with no ladder), or
  *   when the resolution fails, it falls back to disabling the video track, which saves
  *   decode but not data.
- * - Android Auto may take playback over, with the screen hidden or in front. `handOverToCar`
- *   disables video and the car plays its own audio-only item. Once the screen has been
- *   hidden and is seen again, video is enabled and the screen's ladder replaces the car's
+ * - A car takes playback over when the phone starts projecting to Android Auto
+ *   ([CarProjection]), or when the car picks an event from its list. `handOverToCar`
+ *   disables video and the car plays its own audio-only item. While the phone projects, the
+ *   screen counts as hidden, so it never takes video back in the car. Once the car is gone
+ *   and the screen is seen, video is enabled and the screen's ladder replaces the car's
  *   item: at the car's position when it plays the same event, or where the screen's stream
  *   was when the car replaced it, because the screen on display is still this event's.
  */
@@ -70,9 +73,23 @@ internal fun BackgroundAudioPolicy(
             initial = LadderMediaSourceBuilder.ItemResult(ladderUri, renditions),
             itemFor = { uri -> playbackMediaItem(uri = uri, sourceUrl = sourceUrl) },
             resolveLadder = { currentResolveLadder() },
-        ).follow(lifecycle.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) })
+        ).follow(
+            screenSeen(
+                started = lifecycle.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) },
+                inCar = CarProjection.connected,
+            ),
+        )
     }
 }
+
+/**
+ * Whether the screen's video can be seen: its activity is [started], and the phone isn't
+ * projecting to a car. Connected to a car, the screen counts as hidden whatever its
+ * lifecycle: the service has given playback to the car's audio-only item, and the ladder
+ * comes back only once the car is gone and the screen is seen.
+ */
+internal fun screenSeen(started: Flow<Boolean>, inCar: Flow<Boolean>): Flow<Boolean> =
+    combine(started, inCar) { isStarted, isInCar -> isStarted && !isInCar }
 
 /** How long the screen stays hidden before the stream drops to audio only. */
 internal val BACKGROUND_SWAP_GRACE: Duration = 5.seconds
@@ -302,7 +319,7 @@ internal class BackgroundAudioSwapper(
 }
 
 /** Replaces the item, keeping play/pause as it was. A null position is the default one. */
-private fun Player.playFrom(item: MediaItem, startPositionMs: Long?) {
+internal fun Player.playFrom(item: MediaItem, startPositionMs: Long?) {
     if (startPositionMs == null) {
         setMediaItem(item, /* resetPosition = */ true)
     } else {
@@ -310,6 +327,10 @@ private fun Player.playFrom(item: MediaItem, startPositionMs: Long?) {
     }
     prepare()
 }
+
+/** Whether video decoding is off, as a car's item and the no-ladder fallback leave it. */
+internal val Player.videoTrackDisabled: Boolean
+    get() = C.TRACK_TYPE_VIDEO in trackSelectionParameters.disabledTrackTypes
 
 /** Turns video decoding off or on, without a track reselection when nothing changes. */
 internal fun Player.setVideoTrackDisabled(disabled: Boolean) {
