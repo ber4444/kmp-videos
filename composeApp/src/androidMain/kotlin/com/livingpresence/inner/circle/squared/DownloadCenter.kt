@@ -18,6 +18,10 @@ import androidx.media3.exoplayer.scheduler.Requirements
 import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.MediaKitConfig
 import com.livingpresence.mediakit.RenditionTier
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import java.io.File
 
 private const val TAG = "DownloadCenter"
@@ -98,6 +102,32 @@ internal class DownloadCenter private constructor(
         }.onFailure { Log.w(TAG, "Could not read the download index.", it) }
         return result
     }
+
+    /**
+     * Emits each time a download changes state or is removed, while collected. By then
+     * the change is in the index, so [indexSnapshot] reads it.
+     *
+     * Collect it on the main thread: [DownloadManager] calls its listeners on the thread
+     * that built it, which is the main thread here, and adding and removing a listener
+     * belong on that thread too.
+     */
+    val changes: Flow<Unit> = callbackFlow {
+        val listener = object : DownloadManager.Listener {
+            override fun onDownloadChanged(
+                downloadManager: DownloadManager,
+                download: Download,
+                finalException: Exception?,
+            ) {
+                trySend(Unit)
+            }
+
+            override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) {
+                trySend(Unit)
+            }
+        }
+        downloadManager.addListener(listener)
+        awaitClose { downloadManager.removeListener(listener) }
+    }.conflate()
 
     /** In-flight (non-terminal) downloads, held in memory with live progress. */
     fun activeSnapshot(): Map<Int, EventDownloadState> {

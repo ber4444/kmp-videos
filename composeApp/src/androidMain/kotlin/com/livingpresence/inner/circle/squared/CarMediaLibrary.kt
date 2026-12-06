@@ -2,12 +2,14 @@ package com.livingpresence.inner.circle.squared
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Bundle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
@@ -17,6 +19,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import com.google.common.util.concurrent.SettableFuture
+import com.livingpresence.inner.circle.squared.discord.DiscordIdentity
 import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.ExtraVideoCatalog
 import com.livingpresence.mediakit.LadderResolver
@@ -24,10 +27,12 @@ import com.livingpresence.mediakit.MediaKitConfig
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -41,18 +46,42 @@ import kotlinx.coroutines.sync.withLock
  * The car draws its own launcher icon, browse list and now-playing screen from that, and
  * sends transport controls over the same connection. So in a car the app is a concert
  * radio: the feed as a list, the audio-only rendition, controls from the dash, and no
- * live captions.
+ * live captions. The phone's finished downloads get a list of their own, played from
+ * disk, so a car with no signal still has something to play.
+ *
+ * The browse tree, whose browsable root children Android Auto shows as tabs:
+ *
+ *     root
+ *     ├── feed        (event:N rows; see CarCatalog)
+ *     └── downloads   (download:N rows; see CarDownloads; only when it has any)
  */
 
 /** Media IDs the car browses and plays by. */
 internal object CarMediaIds {
     const val ROOT: String = "root"
+    const val FEED: String = "feed"
+    const val DOWNLOADS: String = "downloads"
     private const val EVENT_PREFIX = "event:"
+    private const val DOWNLOAD_PREFIX = "download:"
 
     fun forEvent(eventNumber: Int): String = "$EVENT_PREFIX$eventNumber"
 
-    fun eventNumberOf(mediaId: String): Int? =
-        if (mediaId.startsWith(EVENT_PREFIX)) mediaId.removePrefix(EVENT_PREFIX).toIntOrNull() else null
+    fun eventNumberOf(mediaId: String): Int? = numberAfter(EVENT_PREFIX, mediaId)
+
+    /**
+     * A download's row. A scheme of its own rather than `event:N`, because the two play
+     * differently: an event resolves its ladder over the network, a download plays the
+     * rendition it stored.
+     */
+    fun forDownload(eventNumber: Int): String = "$DOWNLOAD_PREFIX$eventNumber"
+
+    fun downloadNumberOf(mediaId: String): Int? = numberAfter(DOWNLOAD_PREFIX, mediaId)
+
+    /** Whether [mediaId] is a row that "play" with nothing loaded can bring back. */
+    fun isResumable(mediaId: String): Boolean = eventNumberOf(mediaId) != null || downloadNumberOf(mediaId) != null
+
+    private fun numberAfter(prefix: String, mediaId: String): Int? =
+        if (mediaId.startsWith(prefix)) mediaId.removePrefix(prefix).toIntOrNull() else null
 }
 
 /**
@@ -93,12 +122,54 @@ internal class CarCatalog(
     suspend fun find(eventNumber: Int): EventInfo? = events().firstOrNull { it.eventNumber == eventNumber }
 }
 
-/** The browse root. Its children are the feed, played straight from the list. */
-internal fun carRootItem(): MediaItem = MediaItem.Builder()
-    .setMediaId(CarMediaIds.ROOT)
+/**
+ * What the car's Downloads folder may list: the phone's completed downloads, read from
+ * the download index on disk, so the list loads with no network at all.
+ *
+ * It lists only what the phone's own offline gallery would. The gallery shows one feed's
+ * downloads at a time ([visibleIn]): the members' only in the member feed, which a viewer
+ * reaches once `:server` has admitted their Discord account, and the concerts' only in
+ * the public concerts, which anyone may open. The car has no gallery, so it asks
+ * [memberSignedIn] instead, which defaults to [DiscordIdentity.connected]: that holds a
+ * token only after admission, only for this process, and drops it on sign-out. While it
+ * holds one the car lists the members' downloads, and otherwise the concerts'. From a
+ * cold start with no signal that means concerts only, as on the phone, whose sign-in
+ * needs the network to re-check membership.
+ *
+ * @param states Every download the index knows, keyed by event number.
+ * @param indexChanges Emits when a download completes, fails or is removed.
+ */
+internal class CarDownloads(
+    private val states: suspend () -> Map<Int, EventDownloadState>,
+    private val indexChanges: Flow<Unit>,
+    private val memberSignedIn: StateFlow<Boolean> = DiscordIdentity.connected,
+) {
+    /** Emits when what [events] returns may have changed: the index, or who is signed in. */
+    val changes: Flow<Unit> = merge(indexChanges, memberSignedIn.drop(1).map { })
+
+    /** Completed downloads this viewer may see, with the URL and title each was stored with. */
+    suspend fun events(): List<EventInfo> {
+        val feed = if (memberSignedIn.value) FeedSource.DISCORD else FeedSource.CONCERTS
+        return states().visibleIn(feed).values.toOfflineEvents()
+    }
+
+    suspend fun find(eventNumber: Int): EventInfo? = events().firstOrNull { it.eventNumber == eventNumber }
+}
+
+/** The browse root. Its children are folders, which Android Auto shows as tabs. */
+internal fun carRootItem(): MediaItem = carFolderItem(CarMediaIds.ROOT, APP_DISPLAY_NAME)
+
+/** The feed's tab. */
+internal fun carFeedFolder(): MediaItem = carFolderItem(CarMediaIds.FEED, "Feed")
+
+/** The downloads' tab. */
+internal fun carDownloadsFolder(): MediaItem = carFolderItem(CarMediaIds.DOWNLOADS, "Downloads")
+
+private fun carFolderItem(mediaId: String, title: String): MediaItem = MediaItem.Builder()
+    .setMediaId(mediaId)
     .setMediaMetadata(
         MediaMetadata.Builder()
-            .setTitle(APP_DISPLAY_NAME)
+            .setTitle(title)
             .setIsBrowsable(true)
             .setIsPlayable(false)
             .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
@@ -120,6 +191,37 @@ internal fun EventInfo.toCarItem(): MediaItem = MediaItem.Builder()
             .build(),
     )
     .build()
+
+/**
+ * A download as a browse-list row. Android Auto marks it downloaded from the
+ * [MediaConstants.EXTRAS_KEY_DOWNLOAD_STATUS] extra.
+ */
+internal fun EventInfo.toCarDownloadItem(): MediaItem = MediaItem.Builder()
+    .setMediaId(CarMediaIds.forDownload(eventNumber))
+    .setMediaMetadata(
+        MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(APP_DISPLAY_NAME)
+            .setArtworkUri(APP_ARTWORK_URI)
+            .setIsBrowsable(false)
+            .setIsPlayable(true)
+            .setExtras(
+                Bundle().apply {
+                    putLong(MediaConstants.EXTRAS_KEY_DOWNLOAD_STATUS, MediaConstants.EXTRAS_VALUE_STATUS_DOWNLOADED)
+                },
+            )
+            .build(),
+    )
+    .build()
+
+/**
+ * A download as the car plays it: the exact rendition URI the download was stored under,
+ * so the player's cache-first data source ([DownloadCenter.cacheDataSourceFactory]) reads
+ * every playlist and segment from disk. It is never resolved again, not even with signal:
+ * disk costs nothing and does not drop out between cell towers.
+ */
+internal fun EventInfo.toCarDownloadPlayback(): MediaItem =
+    playbackMediaItem(uri = streamUrl, title = title, mediaId = CarMediaIds.forDownload(eventNumber))
 
 /**
  * One page of a list, as Media3's paged browse asks for it. Computed in [Long] because
@@ -178,7 +280,7 @@ internal class CarItemResolver(
     }
 }
 
-/** The last feed entry played, so "play" on a car with nothing loaded resumes it. */
+/** The last feed entry or download played, so "play" on a car with nothing loaded resumes it. */
 internal class LastPlayedStore(private val prefs: SharedPreferences) {
     var mediaId: String?
         get() = prefs.getString(KEY_MEDIA_ID, null)
@@ -212,14 +314,16 @@ internal fun handsOverOnConnect(now: NowPlaying, videoTrackDisabled: Boolean): B
  * connect. Browsing, playing by media ID and resumption are therefore limited to this
  * app and to controllers the system trusts with media control
  * ([MediaSession.ControllerInfo.isTrusted]: Android Auto and System UI among them). An
- * untrusted app learns nothing about the feed, member streams included. Plain transport controls stay open to everyone, as they already were
- * through the platform session.
+ * untrusted app learns nothing about the feed or the downloads, member streams included.
+ * Plain transport controls stay open to everyone, as they already were through the
+ * platform session.
  */
 @UnstableApi
 internal class CarLibraryCallback(
     private val appPackageName: String,
     private val scope: CoroutineScope,
     private val catalog: CarCatalog,
+    private val downloads: CarDownloads,
     private val resolveItem: suspend (EventInfo) -> MediaItem,
     private val lastPlayed: LastPlayedStore,
     private val stopCaptions: () -> Unit = { CaptionAudioRouter.get().disable() },
@@ -244,28 +348,50 @@ internal class CarLibraryCallback(
     }
 
     /**
-     * Tells each browser subscribed to the root to fetch it again whenever the
-     * [catalog] changes. Runs until cancelled.
+     * Tells each browser subscribed to a folder to fetch it again when what it lists
+     * changes. Runs until cancelled.
      *
-     * Without this a car keeps the list it loaded when it connected. On a cold start
-     * that is the public concerts, or "No items" when there are none, and signing in on
-     * the phone would not reach the car until it reconnected. A browser can subscribe
-     * only through [onGetItem] (Media3's default [onSubscribe] asks it), so untrusted apps
-     * are never subscribed. The [mayBrowse] check here keeps the rule visible where the
-     * notification goes out. The root is the only browsable node: event rows are
-     * playable leaves with no children of their own.
+     * - The feed folder, whenever the [catalog] changes. Without this a car keeps the
+     *   list it loaded when it connected. On a cold start that is the public concerts, or
+     *   "No items" when there are none, and signing in on the phone would not reach the
+     *   car until it reconnected.
+     * - The Downloads folder, whenever a download completes or goes away, or a member
+     *   signs in or out on the phone, which switches whose downloads it lists.
+     * - The root, when the Downloads folder gains its first entry or loses its last,
+     *   because the tab shows only with something in it. Not on every download change,
+     *   so a car showing the list is not told its tabs changed when they didn't.
+     *
+     * A browser can subscribe only through [onGetItem] (Media3's default [onSubscribe]
+     * asks it), so untrusted apps are never subscribed. The [mayBrowse] check here keeps
+     * the rule visible where the notification goes out. Rows are playable leaves with no
+     * children of their own.
      */
-    suspend fun notifyFeedChanges(session: MediaLibrarySession) {
-        catalog.changes.collect {
-            session.getSubscribedControllers(CarMediaIds.ROOT)
-                .filter(::mayBrowse)
-                .forEach { browser ->
-                    // The count is unknown without loading the list: an empty feed means
-                    // fetching the concerts. The car asks for the children anyway.
-                    session.notifyChildrenChanged(browser, CarMediaIds.ROOT, Int.MAX_VALUE, null)
-                }
+    suspend fun notifyChanges(session: MediaLibrarySession): Unit = coroutineScope {
+        launch {
+            catalog.changes.collect { session.notifySubscribers(CarMediaIds.FEED) }
+        }
+        launch {
+            var listedDownloads = hasDownloads()
+            downloads.changes.collect {
+                session.notifySubscribers(CarMediaIds.DOWNLOADS)
+                val hasDownloads = hasDownloads()
+                if (hasDownloads != listedDownloads) session.notifySubscribers(CarMediaIds.ROOT)
+                listedDownloads = hasDownloads
+            }
         }
     }
+
+    private fun MediaLibrarySession.notifySubscribers(parentId: String) {
+        getSubscribedControllers(parentId)
+            .filter(::mayBrowse)
+            // The count is unknown without loading the list: an empty feed means
+            // fetching the concerts. The car asks for the children anyway.
+            .forEach { browser -> notifyChildrenChanged(browser, parentId, Int.MAX_VALUE, null) }
+    }
+
+    /** Whether the Downloads tab has anything in it. An unreadable index reads as no. */
+    private suspend fun hasDownloads(): Boolean =
+        runCatchingNonCancellation { downloads.events() }.getOrDefault(emptyList()).isNotEmpty()
 
     override fun onGetLibraryRoot(
         session: MediaLibrarySession,
@@ -290,16 +416,26 @@ internal class CarLibraryCallback(
         if (!mayBrowse(browser)) {
             return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
         }
-        if (parentId != CarMediaIds.ROOT) {
-            return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+        val rows: suspend () -> List<MediaItem> = when (parentId) {
+            // Listing the folders reads only the download index, so the Downloads tab is
+            // there whether or not the feed can load.
+            CarMediaIds.ROOT -> {
+                { listOfNotNull(carFeedFolder(), carDownloadsFolder().takeIf { hasDownloads() }) }
+            }
+            CarMediaIds.FEED -> {
+                { catalog.events().map { it.toCarItem() } }
+            }
+            CarMediaIds.DOWNLOADS -> {
+                { downloads.events().map { it.toCarDownloadItem() } }
+            }
+            else -> return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
         }
         return scope.listenableFuture {
-            runCatchingNonCancellation { catalog.events() }.fold(
-                onSuccess = { events ->
-                    LibraryResult.ofItemList(events.map { it.toCarItem() }.browsePage(page, pageSize), params)
-                },
+            runCatchingNonCancellation { rows() }.fold(
+                onSuccess = { items -> LibraryResult.ofItemList(items.browsePage(page, pageSize), params) },
                 // The car shows its own "couldn't load" state for an error, where an
-                // empty list would claim there is nothing to listen to.
+                // empty list would claim there is nothing to listen to. A feed that can't
+                // load fails only its own tab.
                 onFailure = { LibraryResult.ofError(SessionError.ERROR_IO) },
             )
         }
@@ -313,16 +449,26 @@ internal class CarLibraryCallback(
         if (!mayBrowse(browser)) {
             return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
         }
-        if (mediaId == CarMediaIds.ROOT) {
-            return Futures.immediateFuture(LibraryResult.ofItem(carRootItem(), null))
+        when (mediaId) {
+            CarMediaIds.ROOT -> return Futures.immediateFuture(LibraryResult.ofItem(carRootItem(), null))
+            CarMediaIds.FEED -> return Futures.immediateFuture(LibraryResult.ofItem(carFeedFolder(), null))
+            CarMediaIds.DOWNLOADS -> return Futures.immediateFuture(LibraryResult.ofItem(carDownloadsFolder(), null))
         }
+        val downloadNumber = CarMediaIds.downloadNumberOf(mediaId)
         val eventNumber = CarMediaIds.eventNumberOf(mediaId)
-            ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+        val row: suspend () -> MediaItem? = when {
+            downloadNumber != null -> {
+                { downloads.find(downloadNumber)?.toCarDownloadItem() }
+            }
+            eventNumber != null -> {
+                { catalog.find(eventNumber)?.toCarItem() }
+            }
+            else -> return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+        }
         return scope.listenableFuture {
-            runCatchingNonCancellation { catalog.find(eventNumber) }.fold(
-                onSuccess = { event ->
-                    event?.let { LibraryResult.ofItem(it.toCarItem(), null) }
-                        ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+            runCatchingNonCancellation { row() }.fold(
+                onSuccess = { item ->
+                    item?.let { LibraryResult.ofItem(it, null) } ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
                 },
                 onFailure = { LibraryResult.ofError(SessionError.ERROR_IO) },
             )
@@ -331,7 +477,7 @@ internal class CarLibraryCallback(
 
     /**
      * Items arrive two ways. The app's own player screen hands over a resolved URI; a
-     * car hands over only a media ID from the browse list, which is resolved here.
+     * car hands over only a media ID from the browse list, which is resolved here ([resolveById]).
      *
      * Only the app's own screen has a surface. An item anyone else starts is resolved to
      * the audio-only rendition ([carPlaybackUri]) and handed over with [handOverToCar].
@@ -413,7 +559,17 @@ internal class CarLibraryCallback(
         }
     }
 
+    /**
+     * A row's playable item. A download plays the rendition it stored, from disk, and
+     * never touches the feed or the network ([toCarDownloadPlayback]). [downloads] decides
+     * whether this viewer may still see it, so a member's download stops resuming at
+     * sign-out, as a member event does when it leaves the feed.
+     */
     private suspend fun resolveById(mediaId: String): MediaItem {
+        CarMediaIds.downloadNumberOf(mediaId)?.let { number ->
+            val download = requireNotNull(downloads.find(number)) { "Not a download this viewer may play: $mediaId" }
+            return download.toCarDownloadPlayback()
+        }
         val eventNumber = requireNotNull(CarMediaIds.eventNumberOf(mediaId)) { "Unknown media ID: $mediaId" }
         val event = requireNotNull(catalog.find(eventNumber)) { "No longer in the feed: $mediaId" }
         return resolveItem(event)

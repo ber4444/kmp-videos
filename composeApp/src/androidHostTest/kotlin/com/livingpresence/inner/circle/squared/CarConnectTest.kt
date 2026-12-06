@@ -17,6 +17,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -63,6 +64,7 @@ class CarConnectTest {
             HttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) }),
             publishedFeed = MutableStateFlow(feed),
         ),
+        downloads = CarDownloads(states = { emptyMap() }, indexChanges = emptyFlow(), memberSignedIn = MutableStateFlow(false)),
         resolveItem = { event ->
             resolution.await()
             resolved += event.eventNumber
