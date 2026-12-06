@@ -12,7 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
  * [MainViewModel] and must not load a feed of its own: [VideoRepository] writes the
  * process-wide stream host as it loads, and a second loader would overwrite the
  * signed-in account's host with the public one. Listing what the gallery last showed
- * also means the car's list follows who is signed in. [MainViewModel.clearFeed] empties
+ * also means the car's list follows who is signed in: on Android the playback service
+ * watches [events] and tells a connected car to reload. [MainViewModel.clearFeed] empties
  * it on sign-out, so a car never lists a feed the phone has already dropped.
  */
 internal object PublishedFeed {

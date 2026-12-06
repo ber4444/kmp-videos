@@ -2,15 +2,20 @@ package com.livingpresence.inner.circle.squared
 
 import android.content.Context
 import android.os.Bundle
+import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaBrowser
+import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionError
+import androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil
 import androidx.test.core.app.ApplicationProvider
+import com.google.common.util.concurrent.ListenableFuture
 import com.livingpresence.inner.circle.squared.transcription.captionMenuOptions
 import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.ProbedRendition
@@ -21,12 +26,15 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.ExecutionException
 import kotlin.test.assertEquals
@@ -70,12 +78,14 @@ class CarMediaLibraryTest {
         PublishedFeed.clear()
     }
 
-    private fun callback() = CarLibraryCallback(
+    private fun callback(
+        catalog: CarCatalog = CarCatalog(FailingHttpClient, publishedFeed = MutableStateFlow(feed)),
+    ) = CarLibraryCallback(
         appPackageName = context.packageName,
         // Nothing here really suspends (fake feed, fake resolver), so every future
         // completes before the call returns.
         scope = CoroutineScope(Dispatchers.Unconfined),
-        catalog = CarCatalog(FailingHttpClient, publishedFeed = { feed }),
+        catalog = catalog,
         resolveItem = { event ->
             resolved += event
             playbackMediaItem(
@@ -143,6 +153,63 @@ class CarMediaLibraryTest {
         assertEquals(SessionError.ERROR_PERMISSION_DENIED, children.resultCode)
         val item = callback().onGetItem(session, stranger, "event:42").get()
         assertEquals(SessionError.ERROR_PERMISSION_DENIED, item.resultCode)
+        // Nor is it told when the feed changes: only subscribers are, and it cannot subscribe.
+        val subscription = callback().onSubscribe(session, stranger, CarMediaIds.ROOT, null).get()
+        assertEquals(SessionError.ERROR_PERMISSION_DENIED, subscription.resultCode)
+    }
+
+    /**
+     * The bug this guards: on a cold start with no public concerts the car listed nothing,
+     * and signing in on the phone never reached it until the car reconnected. Here a real
+     * [MediaBrowser] stands in for the car (as the app's own package, which may browse).
+     */
+    @Test
+    fun aFeedPublishedAfterTheCarSubscribedMakesItReload() {
+        val library = callback(CarCatalog(FailingHttpClient, concertsManifestUrl = { "" }))
+        val feedPlayer = ExoPlayer.Builder(context).build()
+        val feedSession = MediaLibrarySession.Builder(context, feedPlayer, library).setId("car-feed-test").build()
+        val watcher = CoroutineScope(Dispatchers.Unconfined).launch { library.notifyFeedChanges(feedSession) }
+        val changed = mutableListOf<String>()
+        val browserFuture = MediaBrowser.Builder(context, feedSession.token)
+            .setListener(
+                object : MediaBrowser.Listener {
+                    override fun onChildrenChanged(
+                        browser: MediaBrowser,
+                        parentId: String,
+                        itemCount: Int,
+                        params: LibraryParams?,
+                    ) {
+                        changed += parentId
+                    }
+                },
+            )
+            .buildAsync()
+        try {
+            val browser = browserFuture.await()
+            assertEquals(LibraryResult.RESULT_SUCCESS, browser.subscribe(CarMediaIds.ROOT, null).await().resultCode)
+            assertEquals(emptyList(), browser.rootChildIds(), "cold start, signed out, no concerts")
+            // Media3 notifies once on subscribing; only what follows a publish counts here.
+            idleMainLooper()
+            changed.clear()
+
+            PublishedFeed.publish(feed)
+            idleMainLooper()
+
+            assertEquals(listOf(CarMediaIds.ROOT), changed)
+            assertEquals(listOf("event:42", "event:7"), browser.rootChildIds())
+
+            changed.clear()
+            PublishedFeed.clear()
+            idleMainLooper()
+
+            assertEquals(listOf(CarMediaIds.ROOT), changed, "signing out must reach the car too")
+            assertEquals(emptyList(), browser.rootChildIds())
+        } finally {
+            watcher.cancel()
+            MediaBrowser.releaseFuture(browserFuture)
+            feedSession.release()
+            feedPlayer.release()
+        }
     }
 
     @Test
@@ -243,7 +310,7 @@ class CarMediaLibraryTest {
 
     @Test
     fun theCatalogPrefersTheGallerysFeedOverConcerts() = runTest {
-        val catalog = CarCatalog(FailingHttpClient, publishedFeed = { feed })
+        val catalog = CarCatalog(FailingHttpClient, publishedFeed = MutableStateFlow(feed))
 
         assertEquals(feed, catalog.events())
     }
@@ -261,7 +328,7 @@ class CarMediaLibraryTest {
                 }
             },
         )
-        val catalog = CarCatalog(client, concertsManifestUrl = { manifestUrl }, publishedFeed = { emptyList() })
+        val catalog = CarCatalog(client, concertsManifestUrl = { manifestUrl }, publishedFeed = MutableStateFlow(emptyList()))
 
         val events = catalog.events()
 
@@ -288,6 +355,17 @@ class CarMediaLibraryTest {
         codecs = "mp4a.40.2",
         chunklistUri = chunklistUri,
     )
+
+    private fun MediaBrowser.rootChildIds(): List<String>? =
+        getChildren(CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).await().value?.map { it.mediaId }
+
+    /** Runs the main looper, which carries the session and browser messages, until [this] completes. */
+    private fun <T> ListenableFuture<T>.await(): T {
+        runMainLooperUntil { isDone }
+        return get()
+    }
+
+    private fun idleMainLooper() = shadowOf(Looper.getMainLooper()).idle()
 
     private fun MediaLibrarySession.callbackRoot(browser: MediaSession.ControllerInfo): LibraryResult<MediaItem> =
         callback().onGetLibraryRoot(this, browser, null).get()

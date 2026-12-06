@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Owns the playback [ExoPlayer] + [MediaSession] so playback survives config
@@ -144,7 +145,10 @@ internal class PlaybackService : MediaLibraryService() {
 
         val sessionBuilder = MediaLibrarySession.Builder(this, player, callback)
         sessionActivityIntent?.let { sessionBuilder.setSessionActivity(it) }
-        session = sessionBuilder.build()
+        val librarySession = sessionBuilder.build()
+        session = librarySession
+        // A sign-in or sign-out on the phone reaches a connected car's list.
+        serviceScope.launch { callback.notifyFeedChanges(librarySession) }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
