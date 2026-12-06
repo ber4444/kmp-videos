@@ -33,9 +33,6 @@ import kotlinx.coroutines.flow.map
  * - **Seen** means the activity is at least started: resumed, or paused in PiP, which
  *   shows video on Android. Stopped is a locked phone, another app in front, or a
  *   dismissed PiP window.
- * - The lifecycle is followed from a coroutine, not from a state read in composition.
- *   On `ON_STOP` the window recomposer stops broadcasting frames, and with the screen
- *   off a recomposition can wait until it turns back on.
  * - The swap to audio waits [BACKGROUND_SWAP_GRACE], so a trip to Recents and back
  *   doesn't re-buffer the stream twice. The swap back happens at once.
  * - Both swaps resolve the ladder again first. The synthesized playlist pins Wowza's
