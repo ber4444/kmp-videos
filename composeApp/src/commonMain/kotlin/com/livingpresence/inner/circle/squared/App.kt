@@ -224,9 +224,11 @@ internal fun App(navController: NavHostController = rememberNavController()) {
  * draws nothing and calls [onGateSkipped] instead.
  *
  * Only a back stack restored after process death gets here that way. Android
- * saves Navigation's back stack with the activity, so a force-stop or an install
- * over the running app brings the task back on the gallery or a player. But
- * [DiscordIdentity] keeps the access token in memory only. The restored member
+ * saves Navigation's back stack with the activity. When it kills the app's
+ * process in the background to reclaim memory, returning to the task brings
+ * the app back on the gallery or a player. (Installing over the app doesn't do
+ * this: Android drops the task's saved state then, so the app starts fresh on
+ * the landing page.) But [DiscordIdentity] keeps the access token in memory only. The restored member
  * feed then asks `:server` for its policy with no token, is issued nothing, and
  * the gallery says "No events available" (a numbered event's player gets no
  * stream host either). The landing page is what turns the stored refresh token
