@@ -94,6 +94,35 @@ Reference: Google's Media3 Cast skill (`github.com/android/skills`,
    Check Google's SDK data disclosure and update the Data safety form if it asks for
    anything.
 
+## Assumptions made without a build
+
+Smaller guesses in the Phase 1 code. Each one is cheap to check once it builds:
+
+- **Player UI.** The app keeps its own `PlayerSurface`-based player screen. Google's Cast
+  skill prefers Media3's Material 3 `Player` composable and says not to use
+  `PlayerSurface` for a custom UI. In its place, the surface is composed only while
+  playback is local, so a return from the TV composes it fresh and rebinds it. If video
+  comes back black after a cast, this is the first suspect.
+- **Release.** `PlaybackService.onDestroy` releases `session.player`, which is now the
+  `CastPlayer`. That assumes `CastPlayer.release()` also releases the ExoPlayer it wraps.
+  If it doesn't, keep a reference to the ExoPlayer and release it too.
+- **Picker state.** `CastButton` keys a `LaunchedEffect` on
+  `MediaRouteButtonState.isPickerVisible`, which assumes it is Compose snapshot state. If
+  it isn't, the controls can auto-hide while the device picker is open.
+- **Device name.** `DeviceInfo.routingControllerName` may not reach the player screen's
+  `MediaController`. The casting card then reads "Playing on your Cast device".
+- **`MediaTransferReceiver`.** The manifest comment says MediaRouter only checks that the
+  receiver is declared and that it receives nothing. That was written from memory.
+- **The receiver and Wowza HLS.** Untested: how the Default Media Receiver plays Wowza's
+  HLS (MPEG-TS segments), and whether it handles the live nDVR window (seeking, a growing
+  duration).
+- **The car while casting.** `CarLibraryCallback.handOverToCar` disables video on the
+  session player. While casting that should be a no-op: `RemoteCastPlayer` has no track
+  selector by default, so it doesn't support setting track selection parameters.
+- **Lint.** New code marks Media3's unstable API with `@UnstableApi` or
+  `@androidx.annotation.OptIn(UnstableApi::class)`, as the rest of `androidMain` does.
+  Lint has not been run.
+
 ## Phase 1 — Cast from the player and the notification (written, unverified)
 
 - [ ] `gradle/libs.versions.toml`, `composeApp/build.gradle.kts`: `media3-cast` on the
@@ -177,7 +206,32 @@ Add a test for the second point in `BackgroundAudioPolicyTest`.
   New AVPlayer calls go through `AVPlayerBridge.{h,m}` (see CLAUDE.md).
 - **Web:** the Remote Playback API, or the Cast Web Sender SDK.
 - **Android TV app:** revisit when the D-pad, sign-in and pause-on-leave work above is
-  worth doing. It is not needed for Cast.
+  worth doing. It is not needed for Cast. These notes come from Google's TV quality
+  checklist and TV distribution pages, as read in December 2026:
+  - **Manifest:**
+    - an activity with `MAIN` + `LEANBACK_LAUNCHER` (TV-ML);
+    - `android:banner`, a 320×180 xhdpi image with the app name in it (TV-LB);
+    - `uses-feature` for `android.software.leanback` and `android.hardware.touchscreen`,
+      both `required="false"`, so phones still get the same build.
+  - **Quality items** that matter for this app:
+    - D-pad navigation (TV-DP);
+    - center pauses and left/right seek in the player (TV-PC);
+    - `KEYCODE_MEDIA_PLAY_PAUSE` toggles playback (TV-PP);
+    - Back leads to the home screen (TV-DB);
+    - no web browser launch (TV-WB). Discord sign-in would be hidden on TV, or done on a
+      phone through a QR code and a `:server` hand-off;
+    - video pauses when the user leaves the app (TV-NP), so the phone's background audio
+      and PiP have to be off on TV;
+    - test login credentials in Play Console if sign-in is required (TV-G5).
+  - **Compose for TV:** `androidx.tv:tv-material` 1.1.0 adds focus-styled cards and
+    buttons. Its lazy layouts are deprecated in favour of the standard `LazyRow` and
+    `LazyVerticalGrid`, which already move focus with the D-pad. So a focus style in the
+    shared UI may be enough, without a second, TV-only UI.
+  - **Play Console:**
+    - add the Android TV form factor (Setup ▸ Advanced settings ▸ Form factors);
+    - the listing needs at least one TV screenshot, a TV banner, and "Android TV" in the
+      description;
+    - TV releases go through a separate TV review.
 
 ## Out of scope
 
