@@ -1,0 +1,29 @@
+# Static host for the Compose Multiplatform Wasm distribution.
+# Build and deploy with tools/deploy_web.sh so the Docker context contains the
+# production bundle and these web server files.
+app = "apollo-videos-web"
+primary_region = "lax"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+  cpus = 1
+  cpu_kind = "shared"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/index.html"

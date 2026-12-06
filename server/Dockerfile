@@ -1,6 +1,6 @@
 # Build the fat-ish distribution with Gradle, then run it on a JRE-only image so
 # the Soniox key never sits in a layer alongside a toolchain that could print it.
-FROM eclipse-temurin:17-jdk AS build
+FROM eclipse-temurin:21-jdk AS build
 WORKDIR /src
 
 # Copy the wrapper and build scripts first so dependency resolution caches across
@@ -17,7 +17,7 @@ RUN ./gradlew --no-daemon -PserverOnly=true :server:dependencies --configuration
 COPY server/src ./server/src
 RUN ./gradlew --no-daemon -PserverOnly=true :server:installDist
 
-FROM eclipse-temurin:17-jre
+FROM eclipse-temurin:21-jre
 WORKDIR /app
 COPY --from=build /src/server/build/install/server ./
 ENV PORT=8080
