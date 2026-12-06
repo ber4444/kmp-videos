@@ -356,6 +356,40 @@ class BackgroundAudioPolicyTest {
     }
 
     @Test
+    fun inTheCarTheScreenKeepsTheCarsAudioAndTakesVideoBackWhenTheCarIsGone() = runTest {
+        player.playScreenItem(positionMs = 600_000)
+        val started = MutableStateFlow(true)
+        val inCar = MutableStateFlow(false)
+        val job = launch { swapper().follow(screenSeen(started, inCar), grace = 5.seconds) }
+        settle()
+
+        // Plugged in: the service hands the screen's event to the car's audio.
+        inCar.value = true
+        player.setVideoTrackDisabled(true)
+        player.setMediaItem(playbackMediaItem(uri = AUDIO_CAR, title = "Spring concert", mediaId = "event:7"), 900_000)
+        player.prepare()
+        settle()
+        advanceTimeBy(6.seconds)
+        settle()
+        started.value = false
+        advanceTimeBy(6.seconds)
+        settle()
+        started.value = true
+        settle()
+        assertEquals(AUDIO_CAR, player.uri, "no video in the car, even after a hide and a return")
+        assertTrue(player.videoDisabled)
+        assertEquals(0, resolutions)
+
+        inCar.value = false
+        settle()
+
+        assertEquals(ladderUri(1), player.uri)
+        assertEquals(900_000, player.currentPosition, "where the car's audio had reached")
+        assertFalse(player.videoDisabled)
+        job.cancel()
+    }
+
+    @Test
     fun theFirstLookOnlyClearsAVideoFlagACarLeftBehind() = runTest {
         player.setVideoTrackDisabled(true)
         player.playScreenItem()

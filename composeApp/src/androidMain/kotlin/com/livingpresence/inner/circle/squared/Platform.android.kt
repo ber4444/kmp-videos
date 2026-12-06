@@ -260,12 +260,14 @@ private fun ExoPlayerScreen(
     // rememberCaptionController for why that now outweighs the per-video reset it replaced.
     // Captions run only while the player can be seen: resumed, or paused in PiP. A stopped
     // activity is a phone locked in a car mount, or in a pocket, while the service plays on,
-    // and a caption stream there is billed for nothing.
+    // and a caption stream there is billed for nothing. Connected to a car they stay off:
+    // the car plays audio only, and a driver shouldn't be reading.
     val lifecycleState by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
         .currentStateAsState()
+    val inCar by CarProjection.connected.collectAsState()
     val captionController = rememberCaptionController(
         available = captionsAvailable,
-        active = lifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED),
+        active = lifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) && !inCar,
     )
 
     var isScrubbing by remember(player) { mutableStateOf(false) }
@@ -384,13 +386,14 @@ private fun ExoPlayerScreen(
     ImmersiveSystemBars(active = HostBridge.inPipState.value.let { !it })
 
     // Report video size + playing state for PiP params, and collapse controls in PiP.
+    // Connected to a car there is no video to shrink into a window, so no auto-PiP.
     val pipController = LocalPipController.current
-    LaunchedEffect(state.videoSize, state.isPlaying) {
+    LaunchedEffect(state.videoSize, state.isPlaying, inCar) {
         val size = state.videoSize
         if (size.width > 0 && size.height > 0) {
             pipController?.updateVideoSize(size.width, size.height)
         }
-        pipController?.setPlaying(state.isPlaying)
+        pipController?.setPlaying(state.isPlaying && !inCar)
     }
     if (HostBridge.inPipState.value) {
         showVideoControls = false
@@ -399,6 +402,7 @@ private fun ExoPlayerScreen(
 
     // While the activity is stopped (PiP still shows video, so it counts as seen), the
     // service plays the `_aac` chunklist instead of the ladder, and swaps back on return.
+    // Connected to a car the screen counts as hidden, and the car's audio plays instead.
     // Declared after the setMediaItem effect above, which therefore runs first.
     BackgroundAudioPolicy(
         player = player,
