@@ -167,16 +167,30 @@ declaration needs a visibility modifier, or the build fails.
   on the phone doesn't reach the car until it reconnects. Test it with the
   Desktop Head Unit and Android Auto's "Unknown sources" developer setting; a
   Play build also needs the Android Auto form factor opted in.
+- **Connected to Android Auto, everything plays audio only.** `CarProjection`
+  follows Android Auto's projection state through `CarConnection`, the only
+  thing `androidx.car.app:app` is used for (the app declares no
+  `CarAppService`). On connect, `CarLibraryCallback.onCarConnected` hands what
+  the phone is playing to the car's audio-only item at the same position; while
+  connected, an event the phone's screen opens is resolved to that item in
+  `onAddMediaItems`. Android Auto takes the audio focus as it connects, which
+  pauses the player, so `CarFocusResume` plays on after a focus-loss pause within
+  5 s of the connection, before or after it, once per connection. The screen
+  counts as hidden while connected (`screenSeen`), so it takes its video back
+  only once the car is gone and the screen is seen, and it turns off auto-PiP.
 - **Disabling the video track does not reach the audio-only tier.** ExoPlayer
   drops audio-only variants from a multivariant playlist that also lists video
   ones (`HlsMediaPeriod`), and with video disabled it keeps loading the first
   variant (720p in the synthesized ladder) for its muxed audio. To download only
-  audio, play the `_aac` rendition's chunklist as its own playlist, as
-  `carPlaybackUri()` does for the car. `BackgroundAudioPolicy` still relies on
-  track disabling, so phone PiP and background playback save decode, not data.
+  audio, play the `_aac` rendition's chunklist as its own playlist. The car does
+  (`carPlaybackUri()`), and `BackgroundAudioPolicy` swaps the phone's item to it
+  while the player activity is stopped (PiP counts as visible), then back to a
+  freshly resolved ladder on return. Track disabling is left only as the fallback
+  for items with no ladder, such as downloads.
 - Captions never run for car playback: `CarLibraryCallback` closes the caption
-  stream when a car starts an item, and the Android player passes
-  `active = false` to `rememberCaptionController` while its activity is stopped.
+  stream when a car starts an item or the phone connects, and the Android player
+  passes `active = false` to `rememberCaptionController` while its activity is
+  stopped or the phone is connected to Android Auto.
 - Captions run on Soniox only. Deepgram code still compiles, but nothing renders
   `CaptionProviderButton`. Re-enabling it would also mean updating
   `docs/privacy/`, which names Soniox alone.

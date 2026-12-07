@@ -149,6 +149,14 @@ internal class PlaybackService : MediaLibraryService() {
         session = librarySession
         // A sign-in or sign-out on the phone reaches a connected car's list.
         serviceScope.launch { callback.notifyFeedChanges(librarySession) }
+
+        // Plugged into Android Auto, the phone plays audio only: what it is showing goes to
+        // the car's audio-only item, as if the car had picked it, and plays on through the
+        // pause Android Auto's audio focus causes. See CarProjection.
+        CarProjection.watch(this)
+        serviceScope.launch {
+            player.followCarConnection(CarProjection.connected, callback::onCarConnected)
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session

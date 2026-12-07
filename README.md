@@ -144,7 +144,9 @@ it is **owned by a `MediaLibraryService`** in `composeApp/src/androidMain`, not 
 a composable, so it survives config changes and enables background audio/PiP. Its
 browse tree is also what Android Auto shows: in a car the app is an audio app that
 lists the feed and plays the ladder's audio-only tier. Android Auto runs no parked
-video apps, so video in the car is not an option there.
+video apps, so video in the car is not an option there. While the phone is
+connected to Android Auto, it plays audio only too, whether a video started before
+or after connecting, and it takes the video back once the car is gone.
 
 ### Explicit API mode
 
@@ -346,6 +348,19 @@ To serve the production build from a static server:
 ./gradlew wasmJsBrowserDistribution
 # serve composeApp/build/dist/wasmJs/productionExecutable/
 ```
+
+To publish the web build on Fly.io, create `apollo-videos-web` once, then run:
+```bash
+fly apps create apollo-videos-web
+tools/deploy_web.sh
+```
+The deployment script builds the production Wasm distribution, stages it with
+the Caddy static server, and deploys it using `web/fly.toml`. It uses Fly's
+remote builder, so a local Docker daemon is not needed. See [the server deploy
+guide](server/README.md#deploy) for configuring the token service used by web
+captions and the account feed. The Discord application must have
+`https://apollo-videos-web.fly.dev/` registered as an OAuth redirect URI; the
+token service CORS allowlist is already configured for this origin.
 
 ## Tests & SDK discipline
 ```bash
