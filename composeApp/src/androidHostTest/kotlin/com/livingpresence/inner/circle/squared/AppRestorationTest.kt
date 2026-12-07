@@ -36,9 +36,10 @@ private const val LOAD_TIMEOUT_MS = 10_000L
 /**
  * What the app shows when Android hands it back a back stack after process death.
  *
- * Navigation saves its back stack with the activity, so a force-stop or an install
- * over the running app brings the task back on the gallery or a player, without
- * the landing page. [StateRestorationTester] replays that save and restore. Clearing
+ * Navigation saves its back stack with the activity. When Android kills the app's
+ * process in the background and the user returns to the task, the app comes back
+ * on the gallery or a player, without the landing page. [StateRestorationTester]
+ * replays that save and restore. Clearing
  * [DiscordIdentity] in between stands in for the process that died: the access
  * token is held in memory and nowhere else.
  *
