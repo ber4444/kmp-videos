@@ -73,6 +73,9 @@ internal fun LiveEventsGallery(
     downloadStates: Map<Int, EventDownloadState>? = null,
     onDownload: ((EventInfo) -> Unit)? = null,
     onRemoveDownload: ((Int) -> Unit)? = null,
+    /** The error state's button, for an error a retry would not clear. */
+    errorActionLabel: String = "Retry",
+    onErrorAction: () -> Unit = onRetry,
 ) {
     @OptIn(ExperimentalMaterial3Api::class)
     PullToRefreshBox(
@@ -90,7 +93,11 @@ internal fun LiveEventsGallery(
             }
 
             error != null && events.isEmpty() -> {
-                GalleryErrorState(error = error, onRetry = onRetry)
+                GalleryErrorState(
+                    error = error,
+                    actionLabel = errorActionLabel,
+                    onAction = onErrorAction,
+                )
             }
 
             events.isNotEmpty() -> {
@@ -359,7 +366,7 @@ private fun LiveBadge(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun GalleryErrorState(error: String, onRetry: () -> Unit) {
+private fun GalleryErrorState(error: String, actionLabel: String, onAction: () -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -369,8 +376,8 @@ private fun GalleryErrorState(error: String, onRetry: () -> Unit) {
             color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodyMedium,
         )
-        Button(onClick = onRetry) {
-            Text("Retry")
+        Button(onClick = onAction) {
+            Text(actionLabel)
         }
     }
 }

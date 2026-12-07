@@ -31,6 +31,7 @@ class MainViewModelTest {
     @AfterTest
     fun tearDown() {
         Dispatchers.resetMain()
+        PublishedFeed.clear()
     }
 
     @Test
@@ -185,6 +186,73 @@ class MainViewModelTest {
 
         assertEquals(FeedSource.CONCERTS, vm.uiState.value.feedSource)
         assertEquals(listOf(1_000_000), vm.uiState.value.availableEvents.map { it.eventNumber })
+    }
+
+    /**
+     * Membership withdrawn mid-session: the reload is refused. The refusal is
+     * reported as one, so the gallery can say so and offer the landing page, and
+     * the tiles the account was shown while admitted go with it. A failed reload
+     * otherwise keeps them, and the gallery draws its error only over an empty
+     * grid, so leaving them would hide the refusal behind the old feed.
+     */
+    @Test
+    fun aRefusedReloadDropsTheFeedAndReportsTheRefusal() = runTest {
+        var refuse = false
+        val events = listOf(EventInfo(eventNumber = 1, isLive = false, durationMs = 1_000))
+        val repo = object : VideoRepository(FakeHttpClient) {
+            override suspend fun loadEvents(forceRefresh: Boolean): List<EventInfo> =
+                if (refuse) throw FeedRefusedException() else events
+        }
+        val vm = MainViewModel(repo)
+        assertEquals(events, vm.uiState.value.availableEvents)
+        assertEquals(events, PublishedFeed.events.value)
+
+        refuse = true
+        vm.retryLoadingVideos()
+
+        assertTrue(vm.uiState.value.isFeedRefused)
+        assertEquals(FeedRefusedException().message, vm.uiState.value.videoLoadError)
+        assertTrue(vm.uiState.value.availableEvents.isEmpty())
+        assertTrue(PublishedFeed.events.value.isEmpty(), "the car loses the feed too")
+
+        // Readmitted (the membership came back): the refusal goes with the reload.
+        refuse = false
+        vm.retryLoadingVideos()
+        assertFalse(vm.uiState.value.isFeedRefused)
+        assertNull(vm.uiState.value.videoLoadError)
+        assertEquals(events, vm.uiState.value.availableEvents)
+    }
+
+    /** A reload that could not reach the service keeps the feed it had. */
+    @Test
+    fun anUnreachableReloadKeepsTheFeed() = runTest {
+        var fail = false
+        val events = listOf(EventInfo(eventNumber = 1, isLive = false, durationMs = 1_000))
+        val repo = object : VideoRepository(FakeHttpClient) {
+            override suspend fun loadEvents(forceRefresh: Boolean): List<EventInfo> =
+                if (fail) throw FeedUnavailableException() else events
+        }
+        val vm = MainViewModel(repo)
+
+        fail = true
+        vm.retryLoadingVideos()
+
+        assertFalse(vm.uiState.value.isFeedRefused)
+        assertEquals(FeedUnavailableException().message, vm.uiState.value.videoLoadError)
+        assertEquals(events, vm.uiState.value.availableEvents)
+    }
+
+    /** An unreachable service is still the ordinary error, with its retry. */
+    @Test
+    fun anUnreachableFeedIsNotARefusal() = runTest {
+        val repo = object : VideoRepository(FakeHttpClient) {
+            override suspend fun loadEvents(forceRefresh: Boolean): List<EventInfo> =
+                throw FeedUnavailableException()
+        }
+        val vm = MainViewModel(repo)
+
+        assertFalse(vm.uiState.value.isFeedRefused)
+        assertEquals(FeedUnavailableException().message, vm.uiState.value.videoLoadError)
     }
 
     @Test

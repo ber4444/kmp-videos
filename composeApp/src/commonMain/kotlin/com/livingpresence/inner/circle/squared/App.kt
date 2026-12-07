@@ -146,6 +146,15 @@ internal fun App(navController: NavHostController = rememberNavController()) {
                         onGateSkipped = restartAtLanding,
                     ) {
                         val sessionStore = rememberDiscordSessionStore()
+                        val leaveForLanding: () -> Unit = {
+                            mainViewModel.clearFeed()
+                            feedSourceName = FeedSource.DISCORD.name
+                            // Drop the gallery so backing out of the landing page
+                            // cannot return to the feed that was just cleared.
+                            navController.navigate(AppRoute.Landing) {
+                                popUpTo(AppRoute.Gallery) { inclusive = true }
+                            }
+                        }
                         GalleryScreen(
                             uiState = uiState,
                             onRetry = mainViewModel::retryLoadingVideos,
@@ -162,13 +171,16 @@ internal fun App(navController: NavHostController = rememberNavController()) {
                                     sessionStore.clear()
                                     DiscordIdentity.clear()
                                 }
-                                mainViewModel.clearFeed()
-                                feedSourceName = FeedSource.DISCORD.name
-                                // Drop the gallery so backing out of the landing page
-                                // cannot return to the feed that was just cleared.
-                                navController.navigate(AppRoute.Landing) {
-                                    popUpTo(AppRoute.Gallery) { inclusive = true }
-                                }
+                                leaveForLanding()
+                            },
+                            onRefused = {
+                                // The token :server just refused is no use to the
+                                // caption path either. The stored session stays:
+                                // the landing page refreshes it and asks again,
+                                // which admits a token that had only expired and
+                                // clears the session if the answer is still no.
+                                DiscordIdentity.clear()
+                                leaveForLanding()
                             },
                         )
                     }
@@ -284,6 +296,9 @@ private fun rememberMainViewModel(
     return remember(videoRepository) { MainViewModel(videoRepository, initialFeedSource) }
 }
 
+/** The refused gallery's button, which returns to the landing page. */
+internal const val BACK_TO_SIGN_IN: String = "Back to sign-in"
+
 /** Brand red. Legible on either ground, so it is the same in both schemes. */
 private val BrandRed = Color(0xFFEF5350)
 
@@ -322,6 +337,8 @@ internal fun InnerCircleSquaredTheme(content: @Composable () -> Unit) {
  *
  * @param onExit Return to the landing page; member sessions are signed out after
  *   confirmation, while public browsing can be left immediately.
+ * @param onRefused Return to the landing page after the feed service refused
+ *   the account, keeping its stored session for the gate to re-check.
  */
 @Composable
 internal fun GalleryScreen(
@@ -329,6 +346,7 @@ internal fun GalleryScreen(
     onRetry: () -> Unit,
     onPlayEvent: (EventInfo) -> Unit,
     onExit: () -> Unit,
+    onRefused: () -> Unit,
 ) {
     val downloadController = rememberDownloadController()
     val downloadStates by downloadController.states.collectAsState()
@@ -337,8 +355,17 @@ internal fun GalleryScreen(
     val visibleDownloads = remember(uiState.feedSource, downloadStates) {
         downloadStates.visibleIn(uiState.feedSource)
     }
-    val offlineEvents = remember(uiState.videoLoadError, uiState.availableEvents, visibleDownloads) {
-        val shouldFallback = uiState.videoLoadError != null || uiState.availableEvents.isEmpty()
+    val offlineEvents = remember(
+        uiState.videoLoadError,
+        uiState.isFeedRefused,
+        uiState.availableEvents,
+        visibleDownloads,
+    ) {
+        // The offline fallback stands in for a feed that could not be reached. A
+        // refusal was an answer: members' downloads would hide it, and they are
+        // not this account's to show any more.
+        val shouldFallback = !uiState.isFeedRefused &&
+            (uiState.videoLoadError != null || uiState.availableEvents.isEmpty())
         if (shouldFallback && downloadController.isSupported) {
             visibleDownloads.values.toOfflineEvents()
         } else {
@@ -362,6 +389,8 @@ internal fun GalleryScreen(
                 { event -> downloadController.enqueue(event) }
             } else null,
             onRemoveDownload = if (downloadController.isSupported) downloadController::remove else null,
+            errorActionLabel = if (uiState.isFeedRefused) BACK_TO_SIGN_IN else "Retry",
+            onErrorAction = if (uiState.isFeedRefused) onRefused else onRetry,
         )
 
         GalleryExitButton(

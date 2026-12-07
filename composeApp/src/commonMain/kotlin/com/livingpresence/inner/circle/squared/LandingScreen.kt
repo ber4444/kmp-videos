@@ -93,6 +93,7 @@ internal fun LandingRoute(
     LandingScreen(
         state = state,
         onConnect = { viewModel.beginConnect()?.let(launchAuthorization) },
+        onRetry = { viewModel.retry()?.let(launchAuthorization) },
         onTryAgain = viewModel::reset,
         onConcerts = onConcerts,
     )
@@ -135,6 +136,8 @@ private fun rememberDiscordConnectionViewModel(feedPolicy: FeedPolicyClient): Di
  *
  * @param state What the gate currently shows.
  * @param onConnect Start (or restart) Discord authorization.
+ * @param onRetry "Try again" after a failure: resumes a stored session when the
+ *   failure was restoring it, and starts a fresh authorization otherwise.
  * @param onTryAgain Clear a failed/denied result and return to the connect button.
  * @param onConcerts Open the public concert feed without Discord authorization.
  * @param modifier Layout modifier from the caller.
@@ -143,6 +146,7 @@ private fun rememberDiscordConnectionViewModel(feedPolicy: FeedPolicyClient): Di
 internal fun LandingScreen(
     state: DiscordConnectionState,
     onConnect: () -> Unit,
+    onRetry: () -> Unit,
     onTryAgain: () -> Unit,
     onConcerts: () -> Unit,
     modifier: Modifier = Modifier,
@@ -197,6 +201,7 @@ internal fun LandingScreen(
             DiscordGate(
                 state = state,
                 onConnect = onConnect,
+                onRetry = onRetry,
                 onTryAgain = onTryAgain,
             )
         }
@@ -208,6 +213,7 @@ internal fun LandingScreen(
 private fun DiscordGate(
     state: DiscordConnectionState,
     onConnect: () -> Unit,
+    onRetry: () -> Unit,
     onTryAgain: () -> Unit,
 ) {
     when (state) {
@@ -253,7 +259,9 @@ private fun DiscordGate(
         is DiscordConnectionState.Failed -> {
             StatusCard(text = state.message, emphasis = false)
             Spacer(modifier = Modifier.height(16.dp))
-            ConnectButton(text = "Try again", onClick = onConnect)
+            // Not onConnect: after a failed restore, "Try again" resumes the
+            // stored session rather than sending a member back through consent.
+            ConnectButton(text = "Try again", onClick = onRetry)
         }
     }
 }

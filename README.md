@@ -491,7 +491,11 @@ Discord feed and for Concerts alike. The apps
 distinguish the failure modes so an outage is not an eviction: a `403` is
 terminal and clears the stored session, while an unreachable service, or a `503`
 from one that could not get an answer out of Discord, leaves the session intact
-and offers a retry. The gate and the gallery share one policy client, so a
+and offers a retry. At the landing page that retry resumes the stored session
+(a token refresh and the policy request again) rather than opening Discord's
+consent screen. A `403` that reaches the gallery, after the gate admitted the
+account, is shown as such, with a button back to the landing page, whose gate
+re-checks the stored session. The gate and the gallery share one policy client, so a
 launch asks once: the gallery opens on the policy the gate was just issued.
 
 ### Discord / Apollo gate
