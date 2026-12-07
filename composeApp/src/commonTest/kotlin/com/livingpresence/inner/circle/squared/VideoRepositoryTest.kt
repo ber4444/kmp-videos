@@ -115,6 +115,33 @@ class VideoRepositoryTest {
     }
 
     /**
+     * One policy request per launch. The gallery the gate opens loads on the
+     * gate's answer. A second request a moment later can land on another
+     * `:server` machine, which asks Discord again, and Discord refuses a second
+     * ask about one user that soon. Later reloads ask as before.
+     */
+    @Test
+    fun theGalleryOpensOnTheGatesPolicyWithoutAskingAgain() = runTest {
+        var policyRequests = 0
+        val client = backend(HOST, EXTRAS_MANIFEST) {
+            if (it.startsWith(POLICY_ENDPOINT)) policyRequests++
+        }
+        val policy = policy(client)
+        val repo = VideoRepository(client, policy)
+
+        // The landing gate admits the account...
+        assertTrue(policy.fetch("a-token", handOver = true) is FeedPolicyResult.Resolved)
+        // ...and the gallery it opens loads with a forced refresh.
+        val events = repo.loadEvents(forceRefresh = true)
+
+        assertEquals(listOf("Event 1", "Extra one"), events.map { it.title })
+        assertEquals(1, policyRequests)
+
+        repo.loadEvents(forceRefresh = true)
+        assertEquals(2, policyRequests, "a pull to refresh asks the service again")
+    }
+
+    /**
      * An empty gallery would claim there is nothing to watch. A service that could
      * not answer has said no such thing, so this surfaces as the gallery's error
      * and its retry instead.

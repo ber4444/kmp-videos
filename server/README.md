@@ -148,7 +148,8 @@ addresses themselves:
 |---|---|
 | Listed in `TEST_USER_IDS` | `200 {"stream_host": "", "manifest_url": "<DEMO_VIDEOS_URL>"}` |
 | An Apollo member | `200 {"stream_host": "<STREAM_HOST>", "manifest_url": "<EXTRA_VIDEOS_URL>"}` |
-| Neither | `403` |
+| Neither, or a token Discord rejects (401) | `403` |
+| Unknown: Discord rate-limited, failed or was unreachable | `503`, with `Retry-After` when Discord gave one |
 
 **This is the Apollo membership check.** It used to run in the client, comparing
 the account's guild list to a snowflake — while `STREAM_HOST` and
@@ -175,7 +176,22 @@ Properties covered by `FeedPolicyRouteTest`:
   check.
 - **A refusal leaks nothing**, including the host it is refusing access to.
 
-Like the caption route it fails closed and caches per token for five minutes.
+Like the caption route it fails closed and caches per token for five minutes,
+but only answers are cached. A `503` grants nothing either, and it tells the app
+"ask again" rather than "no": the app keeps the stored session and offers a
+retry, where a `403` signs the account out at the gate.
+
+**Discord limits `/users/@me/guilds` per user**, at about one request per second
+(Discord publishes no number, so its rate-limit headers are what count). With
+more than one machine running, each caches only what it asked, so two requests
+for one token that land on two machines put the question to Discord twice. On
+2026-12-06 a second machine answered a member's launch with a `403` (all
+unanswered questions were refusals then), and the gallery showed no events until
+Fly stopped that machine. Now a `Retry-After` of up to two seconds is waited out
+and the question asked once more, and anything longer is a `503`. Every
+non-success from Discord is logged as `Discord GET <path> -> <status>`, with the
+rate-limit headers on a `429` and never the token. The app also asks once per
+launch: the gallery opens on the policy the landing gate was just issued.
 
 ```bash
 fly secrets set STREAM_HOST=https://your-host.example:443 \

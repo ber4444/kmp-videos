@@ -489,8 +489,10 @@ authorizes each viewer.
 **The service is a dependency of playback, not just of captions**, for the
 Discord feed and for Concerts alike. The apps
 distinguish the failure modes so an outage is not an eviction: a `403` is
-terminal and clears the stored session, while an unreachable service leaves the
-session intact and offers a retry.
+terminal and clears the stored session, while an unreachable service, or a `503`
+from one that could not get an answer out of Discord, leaves the session intact
+and offers a retry. The gate and the gallery share one policy client, so a
+launch asks once: the gallery opens on the policy the gate was just issued.
 
 ### Discord / Apollo gate
 

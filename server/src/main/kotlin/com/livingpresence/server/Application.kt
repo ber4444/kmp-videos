@@ -175,10 +175,18 @@ fun Application.module(
             // What the caller may watch. A 200 says "you are allowed a feed" and
             // describes it; the app treats a 403 as the gate refusing, which is
             // what lets a review account in without the apps carrying the list.
+            // A 503 is "ask again": the app keeps the session and offers a retry,
+            // so it must never stand in for a refusal or a refusal for it.
             get(FEED_POLICY_PATH) {
                 when (val decision = feedPolicy.resolve(call)) {
                     is FeedDecision.Denied ->
                         call.respond(HttpStatusCode.Forbidden, ErrorResponse(decision.reason))
+                    is FeedDecision.Unavailable -> {
+                        decision.retryAfterSeconds?.let {
+                            call.response.headers.append(HttpHeaders.RetryAfter, it.toString())
+                        }
+                        call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse(decision.reason))
+                    }
                     is FeedDecision.Granted ->
                         call.respond(HttpStatusCode.OK, decision.policy)
                 }

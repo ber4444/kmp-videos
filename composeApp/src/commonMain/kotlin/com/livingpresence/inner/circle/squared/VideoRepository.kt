@@ -80,21 +80,28 @@ internal open class VideoRepository(
     /**
      * This account's feed addresses.
      *
+     * The first load after the landing gate admits an account uses the policy the
+     * gate was just issued, rather than asking the service a second time within
+     * a second (see [FeedPolicyClient.takeIssued]). Later loads ask.
+     *
      * An unreachable service throws, so the gallery shows its error and its retry
      * rather than an empty grid that looks like "there is nothing to watch". Not
      * signed in yet, no endpoint configured, and an outright refusal all resolve
      * to an empty feed instead: none of them is a fault the user can retry away,
      * and a refusal has already been handled at the gate.
      */
-    private suspend fun policy(): FeedPolicy = when (val result = policyClient?.fetch()) {
-        is FeedPolicyResult.Resolved -> result.policy
-        is FeedPolicyResult.Absent ->
-            if (result.reason == FeedPolicyAbsence.UNAVAILABLE) {
-                throw FeedUnavailableException()
-            } else {
-                FeedPolicy()
-            }
-        null -> FeedPolicy()
+    private suspend fun policy(): FeedPolicy {
+        val client = policyClient ?: return FeedPolicy()
+        client.takeIssued()?.let { return it }
+        return when (val result = client.fetch()) {
+            is FeedPolicyResult.Resolved -> result.policy
+            is FeedPolicyResult.Absent ->
+                if (result.reason == FeedPolicyAbsence.UNAVAILABLE) {
+                    throw FeedUnavailableException()
+                } else {
+                    FeedPolicy()
+                }
+        }
     }
 
     private suspend fun eventCatalog(host: String): EventCatalog? = catalogLock.withLock {

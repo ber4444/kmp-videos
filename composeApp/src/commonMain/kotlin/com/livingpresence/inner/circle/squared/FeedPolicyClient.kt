@@ -66,6 +66,9 @@ internal sealed interface FeedPolicyResult {
  * is [FeedPolicyAbsence.UNAVAILABLE] and is worth retrying. Only an explicit 403
  * is [FeedPolicyAbsence.REFUSED], and only that may cost a stored session — an
  * outage must not log a member out of an app they are still entitled to use.
+ *
+ * **One instance serves the landing gate and the gallery**, so that the gallery
+ * can open on the policy the gate was just issued: see [takeIssued].
  */
 internal class FeedPolicyClient(
     private val httpClient: HttpClient,
@@ -80,13 +83,23 @@ internal class FeedPolicyClient(
 ) {
 
     /**
+     * The policy the gate's [fetch] was issued, and the token it was for, held for
+     * one [takeIssued]. The gate and the gallery both run on the main thread.
+     */
+    private var issued: Pair<String, FeedPolicy>? = null
+
+    /**
      * The policy for [token], or why there is none.
      *
      * Never throws: every transport failure is [FeedPolicyAbsence.UNAVAILABLE], so
      * the callers get to decide what an outage means for them — a retryable error
      * in the gallery, and a preserved session at the gate.
+     *
+     * @param handOver Hold a resolved policy for one [takeIssued]. The landing
+     *   gate sets it; the gallery's own fetches don't, so each of its reloads
+     *   asks the service.
      */
-    suspend fun fetch(token: String = discordToken()): FeedPolicyResult {
+    suspend fun fetch(token: String = discordToken(), handOver: Boolean = false): FeedPolicyResult {
         val base = baseUrl().trim().trimEnd('/')
         if (base.isEmpty() || token.isEmpty()) {
             return FeedPolicyResult.Absent(FeedPolicyAbsence.NOT_APPLICABLE)
@@ -104,9 +117,34 @@ internal class FeedPolicyClient(
         if (!response.status.isSuccess()) {
             return FeedPolicyResult.Absent(FeedPolicyAbsence.UNAVAILABLE)
         }
-        return runCatching {
-            FeedPolicyResult.Resolved(json.decodeFromString<FeedPolicy>(response.bodyAsText()))
-        }.getOrElse { FeedPolicyResult.Absent(FeedPolicyAbsence.UNAVAILABLE) }
+        val policy = runCatching { json.decodeFromString<FeedPolicy>(response.bodyAsText()) }
+            .getOrElse { return FeedPolicyResult.Absent(FeedPolicyAbsence.UNAVAILABLE) }
+        if (handOver) issued = token to policy
+        return FeedPolicyResult.Resolved(policy)
+    }
+
+    /**
+     * The policy the landing gate was issued, if it was for [token], handed over
+     * once.
+     *
+     * A launch used to ask the service twice: the landing gate fetches the policy
+     * to decide admission, and the gallery it opens fetched it again a fraction of
+     * a second later. `:server` runs on more than one machine, and the app's
+     * Discord token is new on every launch, so neither machine had the answer
+     * cached. When the two requests landed on different machines, both asked
+     * Discord the same thing within a second, which is more than Discord allows
+     * one user, and the second machine refused a member (2026-12-06). The gallery
+     * taking the gate's answer makes a launch one request.
+     *
+     * Once only, and only for the same token. The next load (a retry, a pull to
+     * refresh) asks the service again, so a membership withdrawn mid-session
+     * reaches the app exactly as soon as it did before, and another account never
+     * sees this one's addresses.
+     */
+    fun takeIssued(token: String = discordToken()): FeedPolicy? {
+        val held = issued ?: return null
+        issued = null
+        return held.second.takeIf { token.isNotEmpty() && held.first == token }
     }
 
     companion object {
