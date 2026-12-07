@@ -54,11 +54,18 @@ private val ScrimBottom = Color(0xCC000000)
  * arriving from outside composition, and reports success upward. [LandingScreen]
  * below is pure UI over the resulting state.
  *
+ * @param feedPolicy The client the gallery loads its feed through. The gate asks
+ *   it for the policy, and the gallery then opens on that answer instead of
+ *   asking again (see [FeedPolicyClient.takeIssued]).
  * @param onConnected Invoked once the account is verified as an Apollo member.
  */
 @Composable
-internal fun LandingRoute(onConnected: () -> Unit, onConcerts: () -> Unit) {
-    val viewModel = rememberDiscordConnectionViewModel()
+internal fun LandingRoute(
+    feedPolicy: FeedPolicyClient,
+    onConnected: () -> Unit,
+    onConcerts: () -> Unit,
+) {
+    val viewModel = rememberDiscordConnectionViewModel(feedPolicy)
     val state by viewModel.state.collectAsState()
     val launchAuthorization = rememberDiscordAuthLauncher()
 
@@ -92,14 +99,13 @@ internal fun LandingRoute(onConnected: () -> Unit, onConcerts: () -> Unit) {
 }
 
 @Composable
-private fun rememberDiscordConnectionViewModel(): DiscordConnectionViewModel {
+private fun rememberDiscordConnectionViewModel(feedPolicy: FeedPolicyClient): DiscordConnectionViewModel {
     // Plain `remember` for the same reason as `rememberMainViewModel`: the
     // lifecycle-viewmodel-compose factory requires a SavedStateRegistryOwner,
     // which the app's manual ViewModelStoreOwner does not provide (fatal under
     // Kotlin/Wasm). This ViewModel holds no SavedState either.
     val httpClient = remember { createHttpClient() }
     val api = remember(httpClient) { DiscordApi(httpClient) }
-    val feedPolicy = remember(httpClient) { FeedPolicyClient(httpClient) }
     val sessionStore = rememberDiscordSessionStore()
     return remember(api, sessionStore, feedPolicy) {
         DiscordConnectionViewModel(
@@ -108,9 +114,10 @@ private fun rememberDiscordConnectionViewModel(): DiscordConnectionViewModel {
             // The gate is the feed: :server answers by handing over the stream
             // host and manifest URL, or by refusing. A build with no endpoint
             // configured has nothing to admit anyone *to*, so it reads as a
-            // refusal rather than as an open door.
+            // refusal rather than as an open door. The answer is handed over to
+            // the gallery this opens, which would otherwise ask again at once.
             admit = { token ->
-                when (val result = feedPolicy.fetch(token)) {
+                when (val result = feedPolicy.fetch(token, handOver = true)) {
                     is FeedPolicyResult.Resolved -> DiscordAdmission.ADMITTED
                     is FeedPolicyResult.Absent -> when (result.reason) {
                         FeedPolicyAbsence.UNAVAILABLE -> DiscordAdmission.UNKNOWN

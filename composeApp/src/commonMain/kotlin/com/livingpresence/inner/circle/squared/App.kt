@@ -56,6 +56,7 @@ import com.livingpresence.inner.circle.squared.discord.DiscordIdentity
 import com.livingpresence.inner.circle.squared.discord.rememberDiscordSessionStore
 import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.ExtraVideoCatalog
+import io.ktor.client.HttpClient
 
 internal object AppRoute {
     const val Landing = "landing"
@@ -92,7 +93,15 @@ internal fun App(navController: NavHostController = rememberNavController()) {
             // and so a restored member destination knows to go back through
             // the gate (see GatedDestination).
             var feedSourceName by rememberSaveable { mutableStateOf(FeedSource.DISCORD.name) }
-            val mainViewModel = rememberMainViewModel(FeedSource.valueOf(feedSourceName))
+            val httpClient = remember { createHttpClient() }
+            // One for the gate and the gallery, so a launch asks :server for its
+            // policy once: see FeedPolicyClient.takeIssued.
+            val feedPolicy = remember(httpClient) { FeedPolicyClient(httpClient) }
+            val mainViewModel = rememberMainViewModel(
+                httpClient = httpClient,
+                feedPolicy = feedPolicy,
+                initialFeedSource = FeedSource.valueOf(feedSourceName),
+            )
             val uiState by mainViewModel.uiState.collectAsState()
 
             // Start over at the landing page with nothing behind it.
@@ -110,6 +119,7 @@ internal fun App(navController: NavHostController = rememberNavController()) {
 
                 composable(route = AppRoute.Landing) {
                     LandingRoute(
+                        feedPolicy = feedPolicy,
                         onConnected = {
                             feedSourceName = FeedSource.DISCORD.name
                             mainViewModel.openFeed(FeedSource.DISCORD)
@@ -256,15 +266,15 @@ private fun GatedDestination(
 }
 
 @Composable
-private fun rememberMainViewModel(initialFeedSource: FeedSource): MainViewModel {
-    val videoRepository = remember {
-        val httpClient = createHttpClient()
+private fun rememberMainViewModel(
+    httpClient: HttpClient,
+    feedPolicy: FeedPolicyClient,
+    initialFeedSource: FeedSource,
+): MainViewModel {
+    val videoRepository = remember(httpClient, feedPolicy) {
         // Catalogues are built after the viewer chooses the public concerts or
         // connects to Discord for the server-issued member feed.
-        VideoRepository(
-            httpClient = httpClient,
-            policyClient = FeedPolicyClient(httpClient),
-        )
+        VideoRepository(httpClient = httpClient, policyClient = feedPolicy)
     }
     // NOTE: previously used lifecycle-viewmodel-compose's `viewModel()` against a
     // manual ViewModelStoreOwner. That factory requires a SavedStateRegistryOwner
