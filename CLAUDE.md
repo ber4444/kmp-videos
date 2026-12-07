@@ -145,6 +145,14 @@ declaration needs a visibility modifier, or the build fails.
   `-keep class pkg.** { *; }` rules. Libraries ship their consumer rules, and AGP
   keeps manifest components. Add a targeted rule only for a demonstrated
   reflective need, and smoke-test the minified release build.
+- **The media notification's small icon has a pinned resource ID.** Android Auto
+  remembers that icon (Media3's `media3_notification_small_icon`) by its ID
+  across app updates. `androidApp/stable-resource-ids.txt` holds it at
+  0x7f050058 through aapt2's `--stable-ids`. Without the pin, adding or removing
+  any resource can move the ID, and the dashboard's media card then shows a blank
+  or wrong badge. The resource link fails if a pinned resource comes out at any
+  other ID, for example after Media3 renames the icon. Pin a resource there too if
+  something outside the app keeps its ID. The file takes no comments.
 - **Security dependency floors are listed three times**: the `buildscript` block in
   `settings.gradle.kts`, the `buildscript` block in `build.gradle.kts`, and
   `forceSecurityPatchedVersions()` in `build.gradle.kts`. To raise a floor, change
