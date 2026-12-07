@@ -246,6 +246,28 @@ class FeedPolicyRouteTest {
         assertTrue(get(token = MEMBER_TOKEN).bodyAsText().contains(TEST_STREAM_HOST))
     }
 
+    /**
+     * The cache used to be keyed on `String.hashCode`, which is 32 bits: a token
+     * whose hash matched a member's was handed the member's cached grant, stream
+     * host and all, without Discord being asked about it.
+     */
+    @Test
+    fun collidingStringHashesCannotReuseAnotherTokensGrant() = testApplication {
+        val memberToken = "member-Aa"
+        val outsiderToken = "member-BB"
+        assertEquals(memberToken.hashCode(), outsiderToken.hashCode(), "regression input must collide")
+        val discord = RateLimitedDiscord(limited = emptySet(), isMember = { it == memberToken })
+        application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = resolver(discord.client)) }
+
+        assertTrue(get(token = memberToken).bodyAsText().contains(TEST_STREAM_HOST))
+        val outsider = get(token = outsiderToken)
+        assertEquals(HttpStatusCode.Forbidden, outsider.status)
+        assertFalse(outsider.bodyAsText().contains(TEST_STREAM_HOST))
+        assertTrue(get(token = memberToken).bodyAsText().contains(TEST_STREAM_HOST))
+        assertEquals(HttpStatusCode.Forbidden, get(token = outsiderToken).status)
+        assertEquals(4, discord.asked, "each token asked about once, then answered from its own cache entry")
+    }
+
     @Test
     fun aRevokedMembershipIsRecheckedOnceTheCacheExpires() = testApplication {
         var memberOf = listOf(TEST_GUILD_ID)
@@ -287,14 +309,14 @@ class FeedPolicyRouteTest {
 
         // Machine A: the landing gate's request.
         testApplication {
-            application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = discord.machine()) }
+            application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = discord.feedMachine()) }
             assertEquals(HttpStatusCode.OK, get(token = MEMBER_TOKEN).status)
         }
         discord.now += 250
 
         // Machine B: the gallery's request, a quarter of a second later.
         testApplication {
-            application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = discord.machine()) }
+            application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = discord.feedMachine()) }
             val response = get(token = MEMBER_TOKEN)
             assertEquals(HttpStatusCode.OK, response.status)
             assertTrue(response.bodyAsText().contains(TEST_STREAM_HOST))
@@ -311,13 +333,13 @@ class FeedPolicyRouteTest {
         val discord = RateLimitedDiscord(windowMs = 30_000)
 
         testApplication {
-            application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = discord.machine()) }
+            application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = discord.feedMachine()) }
             assertEquals(HttpStatusCode.OK, get(token = MEMBER_TOKEN).status)
         }
         discord.now += 250
 
         testApplication {
-            application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = discord.machine()) }
+            application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = discord.feedMachine()) }
 
             val limited = get(token = MEMBER_TOKEN)
             assertEquals(HttpStatusCode.ServiceUnavailable, limited.status)
@@ -341,11 +363,11 @@ class FeedPolicyRouteTest {
         logger.addAppender(logged)
         try {
             testApplication {
-                application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = discord.machine()) }
+                application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = discord.feedMachine()) }
                 get(token = MEMBER_TOKEN)
             }
             testApplication {
-                application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = discord.machine()) }
+                application { module(testConfig(), httpClient = unusedSoniox(), feedPolicy = discord.feedMachine()) }
                 get(token = MEMBER_TOKEN)
             }
         } finally {
@@ -355,57 +377,6 @@ class FeedPolicyRouteTest {
         val lines = logged.list.map { it.formattedMessage }
         assertTrue(lines.any { "/users/@me/guilds -> 429" in it }, "logged: $lines")
         assertTrue(lines.none { MEMBER_TOKEN in it }, "logged: $lines")
-    }
-
-    /**
-     * Discord, rate-limiting `/users/@me/guilds` per token: a second ask within
-     * [windowMs] of the last one gets a 429 with `Retry-After`, the way Discord
-     * answers. [now] is shared by every machine built from it.
-     */
-    private inner class RateLimitedDiscord(private val windowMs: Long = 1_000) {
-        var now = 0L
-        var rateLimited = 0
-        private val lastGuildsAskMs = mutableMapOf<String?, Long>()
-
-        val client = HttpClient(
-            MockEngine { request ->
-                val json = headersOf(HttpHeaders.ContentType, "application/json")
-                if (!request.url.encodedPath.endsWith("/guilds")) {
-                    return@MockEngine respond(ByteReadChannel("""{"id":"$MEMBER_ID"}"""), HttpStatusCode.OK, json)
-                }
-                val token = request.headers[HttpHeaders.Authorization]
-                val last = lastGuildsAskMs[token]
-                if (last != null && now - last < windowMs) {
-                    rateLimited++
-                    val waitMs = windowMs - (now - last)
-                    return@MockEngine respond(
-                        content = ByteReadChannel(
-                            """{"message":"You are being rate limited.","retry_after":${waitMs / 1000.0},"global":false}""",
-                        ),
-                        status = HttpStatusCode.TooManyRequests,
-                        headers = headersOf(
-                            HttpHeaders.ContentType to listOf("application/json"),
-                            HttpHeaders.RetryAfter to listOf(((waitMs + 999) / 1000).toString()),
-                            "X-RateLimit-Scope" to listOf("user"),
-                        ),
-                    )
-                }
-                lastGuildsAskMs[token] = now
-                respond(ByteReadChannel("""[{"id":"$TEST_GUILD_ID"}]"""), HttpStatusCode.OK, json)
-            },
-        )
-
-        /** One `:server` machine: its own cache, the shared Discord and clock. */
-        fun machine() = DiscordFeedPolicyResolver(
-            httpClient = client,
-            guildId = TEST_GUILD_ID,
-            streamHost = TEST_STREAM_HOST,
-            extraVideosUrl = EXTRAS_MANIFEST_URL,
-            testUserIds = emptySet(),
-            demoVideosUrl = "",
-            nowMs = { now },
-            sleepMs = { now += it },
-        )
     }
 
     private suspend fun ApplicationTestBuilder.get(token: String) =

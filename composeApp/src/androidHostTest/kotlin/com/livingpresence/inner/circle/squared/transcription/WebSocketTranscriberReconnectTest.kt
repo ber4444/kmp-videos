@@ -1,5 +1,13 @@
 package com.livingpresence.inner.circle.squared.transcription
 
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -183,6 +191,33 @@ class WebSocketTranscriberReconnectTest {
         client.stop()
     }
 
+    /**
+     * The same through the real [SonioxKeyProvider], so a change to how it reports a
+     * status cannot quietly make a 503 terminal. `:server` answers 503 when Discord did
+     * not answer its membership check (a rate limit, an outage): a question nobody
+     * answered, which must not stop a member's captions the way a 403 does.
+     */
+    @Test
+    fun aKeyServiceThatCouldNotAskDiscordIsAskedAgain() = runTest {
+        val transport = FakeTransport(listOf(FakeSession(frames = listOf("captions"))))
+        val keys = keyService(HttpStatusCode.ServiceUnavailable, HttpStatusCode.Created)
+        val client = transcriber(transport) { keys.fetch() }
+
+        client.start()
+        runCurrent()
+        assertEquals(TranscriberStatus.RECONNECTING, client.status.value, "a 503 is not the end of captions")
+        assertEquals(0, transport.runs)
+
+        advanceTimeBy(RETRY_MS.milliseconds + 1.milliseconds)
+        runCurrent()
+
+        assertEquals(TranscriberStatus.LISTENING, client.status.value)
+        assertEquals(listOf("key-ok"), client.keysUsed)
+        assertEquals(listOf("captions"), client.transcribed)
+
+        client.stop()
+    }
+
     @Test
     fun aRefusedCallerStopsInsteadOfHammeringTheService() = runTest {
         val transport = FakeTransport(listOf(FakeSession(frames = listOf("never reached"))))
@@ -225,6 +260,36 @@ class WebSocketTranscriberReconnectTest {
         policy = ReconnectPolicy(initialDelayMs = RETRY_MS, maxDelayMs = RETRY_MS, healthySessionMs = 15_000),
         key = key,
     )
+
+    /**
+     * `:server`'s temporary-key route, answering [statuses] in turn (the last one
+     * repeats), on the test scheduler so the request runs in virtual time.
+     */
+    private fun TestScope.keyService(vararg statuses: HttpStatusCode): SonioxKeyProvider {
+        var asked = 0
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler {
+                    val status = statuses[minOf(asked++, statuses.lastIndex)]
+                    respond(
+                        content = if (status.isSuccess()) {
+                            """{"api_key":"key-ok","expires_at":"2026-12-06T12:00:00Z"}"""
+                        } else {
+                            """{"error":"Could not verify your Discord membership right now."}"""
+                        },
+                        status = status,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            },
+        )
+        return SonioxKeyProvider(
+            httpClient = HttpClient(engine),
+            baseUrl = { "https://tokens.example" },
+            discordToken = { "member-token" },
+        )
+    }
 
     private companion object {
         const val RETRY_MS = 100L

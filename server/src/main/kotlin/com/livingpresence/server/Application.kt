@@ -161,13 +161,17 @@ fun Application.module(
         get("/health") { call.respond(HttpStatusCode.OK, mapOf("status" to "ok")) }
 
         rateLimit(RateLimitName(TEMPORARY_KEY_LIMIT)) {
+            // A 403 stops the app's caption loop for good; a 503 is retried like a
+            // dropped socket. A rate-limited Discord is the second, never the first.
             post(TEMPORARY_KEY_PATH) {
-                val decision = authorizer.authorize(call)
-                if (decision is AuthorizationDecision.Denied) {
-                    call.respond(HttpStatusCode.Forbidden, ErrorResponse(decision.reason))
-                    return@post
+                when (val decision = authorizer.authorize(call)) {
+                    is AuthorizationDecision.Denied ->
+                        call.respond(HttpStatusCode.Forbidden, ErrorResponse(decision.reason))
+                    is AuthorizationDecision.Unavailable ->
+                        call.respondUnavailable(decision.reason, decision.retryAfterSeconds)
+                    AuthorizationDecision.Allowed ->
+                        call.respond(HttpStatusCode.Created, tokens.mint())
                 }
-                call.respond(HttpStatusCode.Created, tokens.mint())
             }
         }
 
@@ -181,12 +185,8 @@ fun Application.module(
                 when (val decision = feedPolicy.resolve(call)) {
                     is FeedDecision.Denied ->
                         call.respond(HttpStatusCode.Forbidden, ErrorResponse(decision.reason))
-                    is FeedDecision.Unavailable -> {
-                        decision.retryAfterSeconds?.let {
-                            call.response.headers.append(HttpHeaders.RetryAfter, it.toString())
-                        }
-                        call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse(decision.reason))
-                    }
+                    is FeedDecision.Unavailable ->
+                        call.respondUnavailable(decision.reason, decision.retryAfterSeconds)
                     is FeedDecision.Granted ->
                         call.respond(HttpStatusCode.OK, decision.policy)
                 }
@@ -209,6 +209,15 @@ private const val TEMPORARY_KEY_LIMIT = "temporary-key"
 private const val FEED_POLICY_LIMIT = "feed-policy"
 private const val CONCERTS_LIMIT = "concerts"
 private const val CONCERT_RELAY_LIMIT = "concert-relay"
+
+/**
+ * A 503 for a question Discord did not answer, with Discord's `Retry-After` when
+ * it gave one. Both Discord-backed routes answer it the same way.
+ */
+private suspend fun ApplicationCall.respondUnavailable(reason: String, retryAfterSeconds: Long?) {
+    retryAfterSeconds?.let { response.headers.append(HttpHeaders.RetryAfter, it.toString()) }
+    respond(HttpStatusCode.ServiceUnavailable, ErrorResponse(reason))
+}
 
 /**
  * The identity the rate limiter counts against.

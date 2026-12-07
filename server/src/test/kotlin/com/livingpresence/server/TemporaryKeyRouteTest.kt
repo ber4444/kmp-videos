@@ -14,6 +14,7 @@ import io.ktor.utils.io.ByteReadChannel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The route's contract with the apps, including what it must never return. */
@@ -106,6 +107,34 @@ class TemporaryKeyRouteTest {
 
         assertEquals(HttpStatusCode.Forbidden, response.status)
         assertEquals(0, minted, "a refused caller must not cost a Soniox call")
+    }
+
+    /**
+     * "Ask again" is a 503, never a 403: the app's caption loop stops for good on
+     * a 403 and retries a 503. Like a refusal, it mints nothing.
+     */
+    @Test
+    fun anUnansweredAuthorizerIsA503WithDiscordsRetryAfter() = testApplication {
+        var minted = 0
+        var retryAfter: Long? = 7
+        application {
+            module(
+                testConfig(),
+                httpClient = sonioxReturning { minted++ },
+                authorizer = { AuthorizationDecision.Unavailable("Could not verify right now.", retryAfter) },
+            )
+        }
+
+        val withWait = client.post(TEMPORARY_KEY_PATH) { header("Fly-Client-IP", "1.1.1.5") }
+        assertEquals(HttpStatusCode.ServiceUnavailable, withWait.status)
+        assertEquals("7", withWait.headers[HttpHeaders.RetryAfter])
+
+        retryAfter = null
+        val withoutWait = client.post(TEMPORARY_KEY_PATH) { header("Fly-Client-IP", "1.1.1.5") }
+        assertEquals(HttpStatusCode.ServiceUnavailable, withoutWait.status)
+        assertNull(withoutWait.headers[HttpHeaders.RetryAfter], "no wait is invented when Discord gave none")
+
+        assertEquals(0, minted, "an unanswered question must not cost a Soniox call")
     }
 
     private fun sonioxReturning(onCall: () -> Unit = {}) = HttpClient(
