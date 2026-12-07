@@ -48,6 +48,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
+import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.viewinterop.UIKitView
 import androidx.compose.ui.viewinterop.UIKitInteropProperties
 import cnames.supported.AVPlayerBridge
@@ -88,6 +89,10 @@ import kotlin.math.roundToLong
  * Kotlin directly. The bridge re-exposes them as members of a plain NSObject.
  */
 internal actual fun createHttpClient(): HttpClient = HttpClient(Darwin)
+
+// Compose reports RESUMED once the view has appeared and its scene is in the
+// foreground and active.
+internal actual val onScreenLifecycleState: Lifecycle.State = Lifecycle.State.RESUMED
 
 // onEventClick / loginBackgroundModifier are shared with web in nonAndroidMain.
 

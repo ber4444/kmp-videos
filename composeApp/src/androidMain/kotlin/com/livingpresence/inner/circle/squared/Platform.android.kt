@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.painterResource as androidPainterResource
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistTracker
@@ -100,6 +101,10 @@ private val SliderThumbRadius = 10.dp
 // the rest, and removes the need for a keep rule over io.ktor to protect a
 // lookup that happens by reflection.
 internal actual fun createHttpClient(): HttpClient = HttpClient(OkHttp)
+
+// Not STARTED: a screen going to sleep pauses the activity before it stops it,
+// and a restore let through in between would run as the app loses the screen.
+internal actual val onScreenLifecycleState: Lifecycle.State = Lifecycle.State.RESUMED
 
 
 internal actual fun onEventClick(eventNumber: Int, defaultAction: () -> Unit) {

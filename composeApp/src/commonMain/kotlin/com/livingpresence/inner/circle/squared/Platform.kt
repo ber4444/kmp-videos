@@ -2,6 +2,7 @@ package com.livingpresence.inner.circle.squared
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
 import com.livingpresence.mediakit.MediaKitConfig
 import io.ktor.client.HttpClient
 
@@ -80,3 +81,14 @@ internal fun parseEventNumber(url: String): Int? = MediaKitConfig.eventNumberIn(
  */
 @Composable
 internal expect fun loginBackgroundModifier(): Modifier
+
+/**
+ * The lifecycle state at which the app is on screen and in use, as far as this
+ * platform's Compose host reports it. The landing gate waits for it before it
+ * spends a stored Discord refresh token (see [RestoreStoredSession]).
+ *
+ * RESUMED on Android and iOS. STARTED on the web, where Compose's window counts
+ * as RESUMED only while the page has focus, and mobile Safari gives a page none
+ * until it is touched: a returning member would wait on a spinner for a tap.
+ */
+internal expect val onScreenLifecycleState: Lifecycle.State

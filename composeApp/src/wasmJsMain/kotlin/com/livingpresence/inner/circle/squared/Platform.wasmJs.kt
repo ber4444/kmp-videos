@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.js.Js
 import kotlinx.browser.window
@@ -35,6 +36,11 @@ import com.livingpresence.mediakit.RenditionTier
 import androidx.compose.ui.ExperimentalComposeUiApi
 
 internal actual fun createHttpClient(): HttpClient = HttpClient(Js)
+
+// Compose's web window is RESUMED only while the page has focus, and STARTED
+// otherwise, and mobile Safari gives a page no focus until it is touched. A
+// hidden tab keeps its network, so there is nothing to wait for here.
+internal actual val onScreenLifecycleState: Lifecycle.State = Lifecycle.State.STARTED
 
 @JsFun("""
 function attachHls(videoElement, url) {
