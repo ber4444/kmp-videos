@@ -45,8 +45,9 @@ jobs:
 
     - name: Build Java/Kotlin code
       if: matrix.language == 'java-kotlin'
-      run: |
-        bash .github/scripts/gradle-ci.sh testClasses
+      # CodeQL observes source through the compiler invocation. A Gradle cache
+      # hit skips that invocation, leaving the analyzer with an empty database.
+      run: bash .github/scripts/gradle-ci.sh --no-build-cache --rerun-tasks testClasses
 
     - name: Perform CodeQL Analysis
       uses: github/codeql-action/analyze@v4

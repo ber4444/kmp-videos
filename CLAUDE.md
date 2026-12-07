@@ -167,10 +167,12 @@ declaration needs a visibility modifier, or the build fails.
   rendition URI from the cache, never re-resolving it over the network.
   `CarDownloads` applies the gallery's rule (`visibleIn`): members' downloads
   while `DiscordIdentity` holds an admitted token, the concerts' otherwise.
-  `notifyChanges` refreshes each tab when the feed, the download index or the
-  sign-in changes. Test it with the Desktop Head Unit and Android Auto's "Unknown
-  sources" developer setting; a Play build also needs the Android Auto form
-  factor opted in.
+  Android Auto keeps the lists it loaded for the whole connection, so
+  `notifyChanges` tells subscribed browsers to reload a tab whenever the feed,
+  the download index or the sign-in changes. Without it, signing in on the phone
+  or finishing a download doesn't reach the car until it reconnects. Test it
+  with the Desktop Head Unit and Android Auto's "Unknown sources" developer
+  setting; a Play build also needs the Android Auto form factor opted in.
 - **Connected to Android Auto, everything plays audio only.** `CarProjection`
   follows Android Auto's projection state through `CarConnection`, the only
   thing `androidx.car.app:app` is used for (the app declares no
