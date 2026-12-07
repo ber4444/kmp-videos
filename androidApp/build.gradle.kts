@@ -14,6 +14,10 @@ val uploadKeyProperties = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+// aapt2 `--stable-ids` format, one `package:type/name = 0xPPTTEEEE` per line,
+// with no comments: see the androidResources block below for why.
+val stableResourceIds = file("stable-resource-ids.txt")
+
 android {
     namespace = "com.livingpresence.inner.circle.squared"
     // 37.2, not plain 37 (which is 37.0): androidx.compose 1.13.0 ships AAR
@@ -62,6 +66,20 @@ android {
         manifestPlaceholders["discordRedirectScheme"] = "discord-$discordClientIdForScheme"
     }
 
+    // Gives the media notification's small icon (Media3's
+    // media3_notification_small_icon) the same resource ID in every build.
+    // Android Auto remembers that icon as package + ID and asks for it again
+    // after the app is updated, before the new build has posted a notification.
+    // aapt2 numbers resources by what each build contains, so without the pin
+    // the ID moves: build 7040 had the icon at 0x7f060058, which main's builds
+    // give to id/splashscreen_icon_view, and Android Auto logged "Resource ... is
+    // not a Drawable" on its next bind. Had the old ID landed on another drawable,
+    // the car would have drawn the wrong icon without an error. 0x7f050058 is where
+    // main's builds already put the icon, so the pin changes no ID today.
+    androidResources {
+        additionalParameters += listOf("--stable-ids", stableResourceIds.absolutePath)
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -99,6 +117,37 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
+    }
+}
+
+// aapt2 reads the stable-IDs file by path, so Gradle can't see its contents:
+// declare it as an input, or an edit would leave a cached resource link in place.
+// aapt2 also accepts a pinned name that no build defines, and then only reserves
+// the ID. If Media3 renamed its icon, the pin would stop working without a word.
+// So the link fails unless every pinned resource came out at its pinned ID.
+// Only the app variants' own links (process<Variant>Resources) are checked: test
+// APKs don't get androidResources' parameters, and other process*Resources tasks
+// (navigation resources, for one) write no symbol list.
+val appResourceLinkTasks = mutableSetOf<String>()
+androidComponents.onVariants { variant ->
+    appResourceLinkTasks += "process${variant.name.replaceFirstChar(Char::uppercaseChar)}Resources"
+}
+tasks.matching { it.name in appResourceLinkTasks }.configureEach {
+    inputs.file(stableResourceIds)
+        .withPropertyName("stableResourceIds")
+        .withPathSensitivity(PathSensitivity.NONE)
+    doLast {
+        val symbolList = outputs.files.files.singleOrNull { it.name == "R.txt" }
+            ?: error("$name produced no R.txt to check the stable resource IDs against")
+        val symbols = symbolList.readLines().toSet()
+        stableResourceIds.readLines().filter(String::isNotBlank).forEach { line ->
+            val (qualifiedName, id) = line.split("=").map(String::trim)
+            val (type, entry) = qualifiedName.substringAfter(':').split('/')
+            check("int $type $entry $id" in symbols) {
+                "$type/$entry is not at $id after $name. It no longer exists, or aapt2 " +
+                    "did not apply ${stableResourceIds.name}."
+            }
+        }
     }
 }
 
