@@ -155,6 +155,8 @@ internal class PlaybackService : MediaLibraryService() {
             downloads = downloads,
             resolveItem = CarItemResolver(this, client)::resolve,
             lastPlayed = lastPlayed,
+            // The car's "connect on your phone" message opens what the notification opens.
+            openApp = sessionActivityIntent,
         )
 
         val sessionBuilder = MediaLibrarySession.Builder(this, player, callback)
