@@ -25,8 +25,15 @@ private const val NOT_CONFIGURED_MESSAGE =
     "Discord sign-in is not configured for this build."
 private const val UNVERIFIED_MESSAGE =
     "Discord sign-in could not be verified. Please try again."
-private const val UNREACHABLE_MESSAGE =
+internal const val UNREACHABLE_MESSAGE: String =
     "Could not reach Discord. Check your connection and try again."
+
+/**
+ * 4xx answers from Discord's token endpoint that say nothing about the refresh
+ * token: a request timeout and a rate limit. Every other 4xx means the token is
+ * dead.
+ */
+private val TRANSIENT_CLIENT_ERRORS = setOf(408, 429)
 
 /** Where the landing screen's Discord gate currently stands. */
 internal sealed interface DiscordConnectionState {
@@ -49,8 +56,17 @@ internal sealed interface DiscordConnectionState {
     /** Authorized, but the account is not a member of Apollo. */
     data object NotOnApolloServer : DiscordConnectionState
 
-    /** Anything else: denial, config gap, or a network/API failure. */
-    data class Failed(val message: String) : DiscordConnectionState
+    /**
+     * Anything else: denial, config gap, or a network/API failure.
+     *
+     * @property resumesSession Whether "Try again" resumes the stored session
+     *   instead of starting a fresh authorization: true when restoring that
+     *   session failed for a reason that may pass, and the session was kept.
+     */
+    data class Failed(
+        val message: String,
+        val resumesSession: Boolean = false,
+    ) : DiscordConnectionState
 }
 
 /**
@@ -133,27 +149,72 @@ internal class DiscordConnectionViewModel(
             return
         }
         restoreStarted = true
+        restore(session)
+    }
+
+    /**
+     * "Try again" on a [DiscordConnectionState.Failed] screen.
+     *
+     * After a restore that failed for a reason that may pass, this runs the
+     * restore again: the session was kept for exactly this, and sending the
+     * member through Discord's consent screen instead would ask them to re-grant
+     * what they already granted, to get past what was most likely a dropped
+     * connection or a busy server. Everything else needs a fresh authorization,
+     * so this starts one and returns its URL, as [beginConnect] does. That
+     * includes a restore whose session has gone from the store since.
+     *
+     * @return The URL to open, or null when there is none to open.
+     */
+    fun retry(): String? {
+        val failure = _state.value as? DiscordConnectionState.Failed ?: return null
+        val session = if (failure.resumesSession && DiscordConfig.isConfigured) {
+            sessionStore.load()
+        } else {
+            null
+        }
+        if (session == null) {
+            return beginConnect()
+        }
+        restore(session)
+        return null
+    }
+
+    private fun restore(session: DiscordSession) {
+        _state.value = DiscordConnectionState.RestoringSession(session.displayName)
         viewModelScope.launch {
             _state.value = try {
                 val token = api.refreshAccessToken(session.refreshToken)
-                persist(token, fallbackRefreshToken = session.refreshToken)
+                // Discord rotates the refresh token on every refresh, and the one
+                // just spent stops working. Store its successor before anything
+                // else can fail, or a session that is "kept" through a failure
+                // below holds a dead token, and the retry this screen offers ends
+                // at the connect button instead.
+                token.refreshToken?.let { sessionStore.save(session.copy(refreshToken = it)) }
+                persist(token, fallbackRefreshToken = session.refreshToken, resuming = true)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: DiscordApiException) {
-                // 4xx means the refresh token is revoked or expired — the session
-                // is genuinely dead, so drop it and show the connect button rather
-                // than an error the user can do nothing about.
-                if (error.status in 400..499) {
+                // A 4xx means the refresh token is revoked or expired — the
+                // session is genuinely dead, so drop it and show the connect
+                // button rather than an error the user can do nothing about. A
+                // rate limit or a timeout says nothing about the token.
+                if (error.status in 400..499 && error.status !in TRANSIENT_CLIENT_ERRORS) {
                     sessionStore.clear()
                     DiscordIdentity.clear()
                     DiscordConnectionState.Disconnected
                 } else {
-                    DiscordConnectionState.Failed(error.message ?: UNREACHABLE_MESSAGE)
+                    DiscordConnectionState.Failed(
+                        message = error.message ?: UNREACHABLE_MESSAGE,
+                        resumesSession = true,
+                    )
                 }
             } catch (error: Throwable) {
                 // Offline or DNS failure: the session may still be good, so keep it
                 // and let the user retry instead of forcing a re-authorization.
-                DiscordConnectionState.Failed(error.message ?: UNREACHABLE_MESSAGE)
+                DiscordConnectionState.Failed(
+                    message = error.message ?: UNREACHABLE_MESSAGE,
+                    resumesSession = true,
+                )
             }
         }
     }
@@ -220,10 +281,13 @@ internal class DiscordConnectionViewModel(
      *
      * @param fallbackRefreshToken kept when Discord omits a rotated token from
      *   the response, so a refresh never leaves the session without one.
+     * @param resuming Whether [token] came from refreshing a stored session, so
+     *   an unknown answer can be retried by resuming it.
      */
     private suspend fun persist(
         token: DiscordAccessToken,
         fallbackRefreshToken: String? = null,
+        resuming: Boolean = false,
     ): DiscordConnectionState {
         val user = api.currentUser(token.accessToken)
         when (admit(token.accessToken)) {
@@ -234,8 +298,12 @@ internal class DiscordConnectionViewModel(
             }
             // Leave the session alone and let the user retry: this is the same
             // "we could not tell" that a Discord outage produces, and it must not
-            // become an eviction.
-            DiscordAdmission.UNKNOWN -> return DiscordConnectionState.Failed(UNREACHABLE_MESSAGE)
+            // become an eviction. A fresh authorization stored nothing yet, so
+            // its retry has to go back through Discord.
+            DiscordAdmission.UNKNOWN -> return DiscordConnectionState.Failed(
+                message = UNREACHABLE_MESSAGE,
+                resumesSession = resuming,
+            )
             DiscordAdmission.ADMITTED -> Unit
         }
         // Held for the session so the caption path can present it to :server, which

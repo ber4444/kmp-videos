@@ -25,6 +25,7 @@ class LandingScreenTest {
                 LandingScreen(
                     state = DiscordConnectionState.Disconnected,
                     onConnect = { connections++ },
+                    onRetry = {},
                     onTryAgain = {},
                     onConcerts = { concerts++ },
                 )
@@ -47,6 +48,7 @@ class LandingScreenTest {
                 LandingScreen(
                     state = DiscordConnectionState.NotOnApolloServer,
                     onConnect = {},
+                    onRetry = {},
                     onTryAgain = {},
                     onConcerts = { concerts++ },
                 )
@@ -57,5 +59,35 @@ class LandingScreenTest {
         onNodeWithText("Try another account").assertIsDisplayed()
         onNodeWithText("Concerts").performClick()
         runOnIdle { assertEquals(1, concerts) }
+    }
+
+    /**
+     * "Try again" goes to the ViewModel's retry, which resumes a stored session
+     * when restoring it is what failed. It used to start a fresh authorization,
+     * sending a member to Discord's consent screen over a dropped connection.
+     */
+    @Test
+    fun tryAgainRetriesRatherThanStartingAnAuthorization() = runComposeUiTest {
+        var retries = 0
+        var connections = 0
+        setContent {
+            InnerCircleSquaredTheme {
+                LandingScreen(
+                    state = DiscordConnectionState.Failed("Could not reach Discord.", resumesSession = true),
+                    onConnect = { connections++ },
+                    onRetry = { retries++ },
+                    onTryAgain = {},
+                    onConcerts = {},
+                )
+            }
+        }
+
+        onNodeWithText("Could not reach Discord.").assertIsDisplayed()
+        onNodeWithText("Concerts").assertIsDisplayed()
+        onNodeWithText("Try again").performClick()
+        runOnIdle {
+            assertEquals(1, retries)
+            assertEquals(0, connections)
+        }
     }
 }

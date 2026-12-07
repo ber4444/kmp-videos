@@ -85,22 +85,28 @@ internal open class VideoRepository(
      * a second (see [FeedPolicyClient.takeIssued]). Later loads ask.
      *
      * An unreachable service throws, so the gallery shows its error and its retry
-     * rather than an empty grid that looks like "there is nothing to watch". Not
-     * signed in yet, no endpoint configured, and an outright refusal all resolve
-     * to an empty feed instead: none of them is a fault the user can retry away,
-     * and a refusal has already been handled at the gate.
+     * rather than an empty grid that looks like "there is nothing to watch". So
+     * does a refusal: the gallery is only reached through a gate that admitted
+     * this token, so a 403 here means that has changed since (membership
+     * withdrawn mid-session, or a token Discord now rejects), and an empty grid
+     * would hide it. Not signed in yet and no endpoint configured resolve to an
+     * empty feed: nothing was asked, so there is nothing to report.
      */
     private suspend fun policy(): FeedPolicy {
         val client = policyClient ?: return FeedPolicy()
         client.takeIssued()?.let { return it }
         return when (val result = client.fetch()) {
             is FeedPolicyResult.Resolved -> result.policy
-            is FeedPolicyResult.Absent ->
-                if (result.reason == FeedPolicyAbsence.UNAVAILABLE) {
-                    throw FeedUnavailableException()
-                } else {
-                    FeedPolicy()
+            is FeedPolicyResult.Absent -> when (result.reason) {
+                FeedPolicyAbsence.UNAVAILABLE -> throw FeedUnavailableException()
+                FeedPolicyAbsence.REFUSED -> {
+                    // The host this account was issued is no longer its to build
+                    // URLs from; see loadEvents for why the global tracks it.
+                    FeedConfig.streamHost = ""
+                    throw FeedRefusedException()
                 }
+                FeedPolicyAbsence.NOT_APPLICABLE -> FeedPolicy()
+            }
         }
     }
 
@@ -126,6 +132,19 @@ internal open class VideoRepository(
  * with a retry, where an empty list would claim there is nothing to see.
  */
 internal class FeedUnavailableException : Exception("Could not reach the feed service. Check your connection.")
+
+/**
+ * The feed service refused this account's token after the landing gate admitted
+ * it.
+ *
+ * Not retryable from the gallery: since `:server` answers 403 only for a real
+ * refusal, asking again gets the same answer. The landing page is where this
+ * gets resolved. It refreshes the stored session and asks again, and either
+ * admits the account (a token that had merely expired), says it is not on Apollo
+ * and clears the session, or offers a fresh sign-in.
+ */
+internal class FeedRefusedException :
+    Exception("This Discord account is no longer admitted to the member feed.")
 
 /**
  * Renumbers a concert manifest's entries into the concert range.

@@ -20,6 +20,12 @@ internal data class MainUiState(
     val availableEvents: List<EventInfo> = emptyList(),
     val isLoadingVideos: Boolean = false,
     val videoLoadError: String? = null,
+    /**
+     * [videoLoadError] is the feed service refusing this account. The gallery
+     * then offers the landing page rather than a retry, and does not cover the
+     * refusal with downloads.
+     */
+    val isFeedRefused: Boolean = false,
 )
 
 internal class MainViewModel(
@@ -101,6 +107,7 @@ internal class MainViewModel(
             it.copy(
                 isLoadingVideos = true,
                 videoLoadError = null,
+                isFeedRefused = false,
             )
         }
 
@@ -123,10 +130,18 @@ internal class MainViewModel(
                     // A cancellation is this method superseding itself; the load
                     // that replaced it owns the state from here.
                     if (error is CancellationException) return@launch
+                    val refused = error is FeedRefusedException
+                    // A refusal usually arrives on a reload, over the tiles the
+                    // account was shown while it was admitted. Those are not its
+                    // feed any more, here or on a car's screen, and while they
+                    // were drawn the gallery would not show the refusal at all.
+                    if (refused) PublishedFeed.clear()
                     _uiState.update {
                         it.copy(
+                            availableEvents = if (refused) emptyList() else it.availableEvents,
                             isLoadingVideos = false,
                             videoLoadError = error.message ?: DEFAULT_VIDEO_LOAD_ERROR,
+                            isFeedRefused = refused,
                         )
                     }
                 }

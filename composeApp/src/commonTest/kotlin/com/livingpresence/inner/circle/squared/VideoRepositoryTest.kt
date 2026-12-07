@@ -172,15 +172,50 @@ class VideoRepositoryTest {
         assertTrue(requests.isEmpty())
     }
 
+    /** A build with no policy endpoint has asked nothing, so it has nothing to report. */
     @Test
-    fun aRefusedAccountGetsAnEmptyFeedRatherThanAnError() = runTest {
-        val client = HttpClient(MockEngine { respond(content = "", status = HttpStatusCode.Forbidden) })
+    fun aBuildWithNoEndpointGetsAnEmptyFeedWithoutFailing() = runTest {
+        val requests = mutableListOf<String>()
+        val client = backend(HOST, EXTRAS_MANIFEST) { requests += it }
         val repo = VideoRepository(
             client,
-            FeedPolicyClient(client, baseUrl = { POLICY_ENDPOINT }, discordToken = { "a-token" }),
+            FeedPolicyClient(client, baseUrl = { "" }, discordToken = { "a-token" }),
         )
 
         assertTrue(repo.loadEvents().isEmpty())
+        assertTrue(requests.isEmpty())
+    }
+
+    /**
+     * The gallery is reached only through a gate that admitted this token, so a
+     * 403 here is news: the membership was withdrawn, or Discord no longer
+     * accepts the token. An empty feed would read as "nothing to watch".
+     */
+    @Test
+    fun aRefusedAccountFailsWithTheRefusalRatherThanAnEmptyFeed() = runTest {
+        var refused = false
+        val policy = FeedPolicyClient(
+            httpClient = HttpClient(
+                MockEngine {
+                    if (refused) {
+                        respond(content = "", status = HttpStatusCode.Forbidden)
+                    } else {
+                        json("""{"stream_host":"$HOST","manifest_url":"$EXTRAS_MANIFEST"}""")
+                    }
+                },
+            ),
+            baseUrl = { POLICY_ENDPOINT },
+            discordToken = { "a-token" },
+        )
+        val repo = VideoRepository(backend(HOST, EXTRAS_MANIFEST), policy)
+        repo.loadEvents()
+        assertEquals(HOST, FeedConfig.streamHost)
+
+        // Membership withdrawn mid-session: the next reload is refused.
+        refused = true
+
+        assertFailsWith<FeedRefusedException> { repo.loadEvents(forceRefresh = true) }
+        assertEquals("", FeedConfig.streamHost, "the withdrawn host is not left behind")
     }
 
     @Test
