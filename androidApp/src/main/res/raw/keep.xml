@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Resources that only a URI string names, which the resource shrinker can't see.
+  It removes any resource that no code or other resource references by ID, and an
+  android.resource:// URI is resolved by name at run time (Media3's
+  RawResourceDataSource calls Resources.getIdentifier; Android Auto reads the same URI).
+
+  app_artwork: the session and car browse artwork, APP_ARTWORK_URI in :composeApp's
+  PlaybackConnection.kt. A release build without this entry ships no
+  drawable/app_artwork at all, even though the URI string is in the dex, and the
+  notification and the car lose their artwork again.
+
+  The build reads this file and doesn't package it.
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/app_artwork" />
