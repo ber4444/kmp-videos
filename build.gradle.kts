@@ -16,9 +16,15 @@ buildscript {
                 // 4.2.7 on, so resolution failed outright.
                 requested.group == "io.netty" ->
                     if (requested.version.orEmpty().startsWith("4.1.")) useVersion("4.1.137.Final")
-                // AGP and Android Lint use the JRE artifact. 33.7.2 fixes CVE-2026-102554.
-                requested.group == "com.google.guava" && requested.name == "guava" &&
-                    requested.version.orEmpty().endsWith("-jre") -> useVersion("33.7.2-jre")
+                // Guava ships two flavors on one version line, and a request has to stay in its own
+                // flavor: AGP and Android Lint use the JRE artifact, while Media3 puts the Android one
+                // on the app's runtime classpath (so it ships in the APK). Matching only "-jre" left
+                // 33.3.1-android unpatched. 33.7.2 fixes CVE-2026-102554 in both.
+                requested.group == "com.google.guava" && requested.name == "guava" -> {
+                    val version = requested.version.orEmpty()
+                    if (version.endsWith("-jre")) useVersion("33.7.2-jre")
+                    if (version.endsWith("-android")) useVersion("33.7.2-android")
+                }
                 requested.group == "org.bouncycastle" -> useVersion("1.85")
                 requested.group == "org.jsoup" -> useVersion("1.23.2")
                 // Covers jackson-core/databind/annotations plus the dataformat, module and bom
@@ -83,9 +89,12 @@ fun DependencyResolveDetails.forceSecurityPatchedVersions() {
         // Only the 4.1 line — see the note in the buildscript block above.
         requested.group == "io.netty" ->
             if (requested.version.orEmpty().startsWith("4.1.")) useVersion("4.1.137.Final")
-        // AGP and Android Lint use the JRE artifact. 33.7.2 fixes CVE-2026-102554.
-        requested.group == "com.google.guava" && requested.name == "guava" &&
-            requested.version.orEmpty().endsWith("-jre") -> useVersion("33.7.2-jre")
+        // Both flavors, each kept in its own — see the note in the buildscript block above.
+        requested.group == "com.google.guava" && requested.name == "guava" -> {
+            val version = requested.version.orEmpty()
+            if (version.endsWith("-jre")) useVersion("33.7.2-jre")
+            if (version.endsWith("-android")) useVersion("33.7.2-android")
+        }
         requested.group == "org.bouncycastle" -> useVersion("1.85")
         requested.group == "org.jsoup" -> useVersion("1.23.2")
         requested.group.startsWith("com.fasterxml.jackson") -> useVersion("2.18.11")
@@ -116,11 +125,12 @@ allprojects {
     }
 }
 
-// Kotlin/Wasm's browser toolchain pins a vulnerable `ws` (< 8.21.0) in
-// kotlin-js-store/wasm/yarn.lock. Force the patched version via a Yarn resolution so the
-// regenerated lockfile records 8.21.0 (Dependabot npm alert).
+// Kotlin/Wasm's browser toolchain pins a vulnerable `ws` (8.20.1, 8.21.0) in
+// kotlin-js-store/wasm/yarn.lock. Force a patched version via a Yarn resolution so the
+// regenerated lockfile records it (Dependabot npm alerts). 8.23.0 fixes the unbounded
+// automatic-pong memory exhaustion (CVE-2026-140009); 8.23.1 is the newest 8.x.
 plugins.withType<org.jetbrains.kotlin.gradle.targets.wasm.yarn.WasmYarnPlugin> {
-    the<org.jetbrains.kotlin.gradle.targets.wasm.yarn.WasmYarnRootExtension>().resolution("ws", "8.21.0")
+    the<org.jetbrains.kotlin.gradle.targets.wasm.yarn.WasmYarnRootExtension>().resolution("ws", "8.23.1")
 }
 
 tasks.register("testClasses") {
