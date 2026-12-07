@@ -163,7 +163,8 @@ internal class AndroidDownloadController private constructor(
     }
 }
 
-private fun DownloadCenter.EventDownloadState.toCommon(): EventDownloadState =
+/** The common shape, which the gallery and Android Auto's Downloads folder both list from. */
+internal fun DownloadCenter.EventDownloadState.toCommon(): EventDownloadState =
     EventDownloadState(
         eventNumber = eventNumber,
         state = state.toCommon(),

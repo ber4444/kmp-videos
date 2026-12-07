@@ -325,10 +325,7 @@ internal fun GalleryScreen(
 
     // A failed public manifest must not reveal members' downloads as its fallback.
     val visibleDownloads = remember(uiState.feedSource, downloadStates) {
-        downloadStates.filterKeys { number ->
-            (number >= FeedConfig.CONCERT_EVENT_NUMBER_BASE) ==
-                (uiState.feedSource == FeedSource.CONCERTS)
-        }
+        downloadStates.visibleIn(uiState.feedSource)
     }
     val offlineEvents = remember(uiState.videoLoadError, uiState.availableEvents, visibleDownloads) {
         val shouldFallback = uiState.videoLoadError != null || uiState.availableEvents.isEmpty()

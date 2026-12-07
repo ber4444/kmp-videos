@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Before
@@ -70,7 +71,11 @@ class CarConnectTest {
     private fun callback() = CarLibraryCallback(
         appPackageName = context.packageName,
         scope = CoroutineScope(Dispatchers.Unconfined),
-        catalog = CarCatalog(HttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) }), publishedFeed = MutableStateFlow(feed)),
+        catalog = CarCatalog(
+            HttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) }),
+            publishedFeed = MutableStateFlow(feed),
+        ),
+        downloads = CarDownloads(states = { emptyMap() }, indexChanges = emptyFlow(), memberSignedIn = MutableStateFlow(false)),
         resolveItem = { event ->
             resolution.await()
             resolved += event.eventNumber
