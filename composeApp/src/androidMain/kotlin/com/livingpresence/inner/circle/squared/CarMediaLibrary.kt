@@ -24,6 +24,10 @@ import com.livingpresence.mediakit.MediaKitConfig
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -62,13 +66,20 @@ internal object CarMediaIds {
 internal class CarCatalog(
     private val httpClient: HttpClient,
     private val concertsManifestUrl: () -> String = { FeedConfig.concertsManifestUrl },
-    private val publishedFeed: () -> List<EventInfo> = { PublishedFeed.events.value },
+    private val publishedFeed: StateFlow<List<EventInfo>> = PublishedFeed.events,
 ) {
     private var concerts: Pair<String, ExtraVideoCatalog>? = null
     private val lock = Mutex()
 
+    /**
+     * Emits each time the gallery publishes a different feed after collection starts:
+     * sign-in, sign-out, or a refresh that changed the list. Any of these can change
+     * what [events] returns, including a switch between the feed and the public concerts.
+     */
+    val changes: Flow<Unit> = publishedFeed.drop(1).map { }
+
     suspend fun events(): List<EventInfo> {
-        publishedFeed().takeIf { it.isNotEmpty() }?.let { return it }
+        publishedFeed.value.takeIf { it.isNotEmpty() }?.let { return it }
         val manifestUrl = concertsManifestUrl()
         if (manifestUrl.isBlank()) return emptyList()
         val catalog = lock.withLock {
@@ -230,6 +241,30 @@ internal class CarLibraryCallback(
     private fun handOverToCar(player: androidx.media3.common.Player) {
         player.setVideoTrackDisabled(true)
         stopCaptions()
+    }
+
+    /**
+     * Tells each browser subscribed to the root to fetch it again whenever the
+     * [catalog] changes. Runs until cancelled.
+     *
+     * Without this a car keeps the list it loaded when it connected. On a cold start
+     * that is the public concerts, or "No items" when there are none, and signing in on
+     * the phone would not reach the car until it reconnected. A browser can subscribe
+     * only through [onGetItem] (Media3's default [onSubscribe] asks it), so untrusted apps
+     * are never subscribed. The [mayBrowse] check here keeps the rule visible where the
+     * notification goes out. The root is the only browsable node: event rows are
+     * playable leaves with no children of their own.
+     */
+    suspend fun notifyFeedChanges(session: MediaLibrarySession) {
+        catalog.changes.collect {
+            session.getSubscribedControllers(CarMediaIds.ROOT)
+                .filter(::mayBrowse)
+                .forEach { browser ->
+                    // The count is unknown without loading the list: an empty feed means
+                    // fetching the concerts. The car asks for the children anyway.
+                    session.notifyChildrenChanged(browser, CarMediaIds.ROOT, Int.MAX_VALUE, null)
+                }
+        }
     }
 
     override fun onGetLibraryRoot(

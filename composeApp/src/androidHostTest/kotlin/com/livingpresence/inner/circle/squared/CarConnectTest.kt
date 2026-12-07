@@ -70,7 +70,7 @@ class CarConnectTest {
     private fun callback() = CarLibraryCallback(
         appPackageName = context.packageName,
         scope = CoroutineScope(Dispatchers.Unconfined),
-        catalog = CarCatalog(HttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) }), publishedFeed = { feed }),
+        catalog = CarCatalog(HttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) }), publishedFeed = MutableStateFlow(feed)),
         resolveItem = { event ->
             resolution.await()
             resolved += event.eventNumber

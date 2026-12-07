@@ -160,9 +160,13 @@ declaration needs a visibility modifier, or the build fails.
   declares `media`; the car browses `PlaybackService`, which is exported for it.
   `CarLibraryCallback` limits browsing and play-by-media-ID to the app and to
   `ControllerInfo.isTrusted` controllers, and lists only the feed the gallery
-  published (`PublishedFeed`) or, on a cold start, the public concerts. Test it
-  with the Desktop Head Unit and Android Auto's "Unknown sources" developer
-  setting; a Play build also needs the Android Auto form factor opted in.
+  published (`PublishedFeed`) or, on a cold start, the public concerts.
+  Android Auto keeps the list it loaded for the whole connection, so
+  `notifyFeedChanges` tells subscribed browsers to reload whenever
+  `PublishedFeed` changes (sign-in, sign-out, a refresh). Without it, signing in
+  on the phone doesn't reach the car until it reconnects. Test it with the
+  Desktop Head Unit and Android Auto's "Unknown sources" developer setting; a
+  Play build also needs the Android Auto form factor opted in.
 - **Connected to Android Auto, everything plays audio only.** `CarProjection`
   follows Android Auto's projection state through `CarConnection`, the only
   thing `androidx.car.app:app` is used for (the app declares no
