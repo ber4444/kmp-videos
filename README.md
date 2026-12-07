@@ -17,8 +17,10 @@ and [Apple TestFlight](https://testflight.apple.com/join/YBHu9W7V)
   addresses. A non-member still sees *"User must be on the Apollo server."*
   The Discord refresh token is stored in `SharedPreferences` on Android, the
   Keychain on iOS, and `localStorage` on web. Membership is re-verified on every
-  launch, and *Sign out* clears the saved session, in-memory token and issued
-  host. Concerts play without live captions: the
+  launch, once the app is on screen: Discord rotates the refresh token on each
+  use, so a refresh whose reply is lost to a launch that is already off screen
+  signs the member out. *Sign out* clears the saved session, in-memory token and
+  issued host. Concerts play without live captions: the
   caption menu is hidden and no Soniox session starts. Captions remain for the
   Discord feed. See
   [Where the feed comes from](#where-the-feed-comes-from).

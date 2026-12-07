@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.livingpresence.inner.circle.squared.discord.DiscordAdmission
 import com.livingpresence.inner.circle.squared.discord.DiscordApi
 import com.livingpresence.inner.circle.squared.discord.DiscordAuthBroker
@@ -40,6 +41,7 @@ import com.livingpresence.inner.circle.squared.discord.DiscordConnectionViewMode
 import com.livingpresence.inner.circle.squared.discord.NOT_ON_APOLLO_MESSAGE
 import com.livingpresence.inner.circle.squared.discord.rememberDiscordAuthLauncher
 import com.livingpresence.inner.circle.squared.discord.rememberDiscordSessionStore
+import kotlinx.coroutines.flow.first
 
 /** Discord's brand "Blurple", so the connect button reads as a Discord action. */
 private val DiscordBlurple = Color(0xFF5865F2)
@@ -78,11 +80,8 @@ internal fun LandingRoute(
         pendingRedirect?.let(viewModel::onRedirect)
     }
 
-    // Resume a previous sign-in, if there is one. Idempotent in the ViewModel, so
-    // a recomposition cannot start a second refresh.
-    LaunchedEffect(viewModel) {
-        viewModel.restoreSession()
-    }
+    // Resume a previous sign-in, if there is one, once the app is on screen.
+    RestoreStoredSession(viewModel)
 
     LaunchedEffect(state) {
         if (state is DiscordConnectionState.Connected) {
@@ -97,6 +96,39 @@ internal fun LandingRoute(
         onTryAgain = viewModel::reset,
         onConcerts = onConcerts,
     )
+}
+
+/**
+ * Resumes a stored Discord session once this screen's lifecycle reaches
+ * [onScreenLifecycleState], and at most once per [viewModel]. Inside the
+ * `NavHost` that is the back-stack entry's lifecycle, which never runs ahead of
+ * the host's.
+ *
+ * Discord rotates the refresh token on every refresh, and the token it was handed
+ * stops working. A refresh whose reply never arrives has spent the only
+ * credential the app holds, and the next launch is turned away and signed out.
+ * Off screen is where replies go missing: Android cuts the network of an app with
+ * no visible activity. And Android does start the app off screen. It can create
+ * the activity and stop it within milliseconds, as when it relaunches the app
+ * while the screen goes to sleep. The window is added on resume, but it is
+ * attached, and composed, on its first traversal, which can run after a pause and
+ * stop that were already queued. An effect that restored straight away would then
+ * refresh from a stopped activity.
+ *
+ * A restore that has started is left to finish if the app then leaves the screen.
+ * It runs in the ViewModel's scope, not this effect's. Cancelling it would not
+ * recall a request Discord may already have answered, and would only make sure
+ * that the reply, the one copy of the new refresh token, is thrown away.
+ */
+@Composable
+internal fun RestoreStoredSession(viewModel: DiscordConnectionViewModel) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel, lifecycle) {
+        lifecycle.currentStateFlow.first { it.isAtLeast(onScreenLifecycleState) }
+        // Idempotent in the ViewModel: a new lifecycle owner, or a recomposition,
+        // cannot start a second refresh.
+        viewModel.restoreSession()
+    }
 }
 
 @Composable
