@@ -1,20 +1,12 @@
 package com.livingpresence.server
 
 import io.ktor.client.HttpClient
-import io.ktor.client.request.get
-import io.ktor.client.request.header
-import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
-import io.ktor.http.HttpStatusCode
-import io.ktor.http.isSuccess
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.header
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -105,6 +97,7 @@ fun interface FeedPolicyResolver {
  * **Fails closed**, and caches answers per token for [CACHE_TTL_MS], for the
  * reasons given on [DiscordGuildAuthorizer]: the gallery reloads on every launch
  * and pull to refresh, so an uncached check would be a Discord call per refresh.
+ * The cache is keyed on [tokenCacheKey], the same digest the authorizer uses.
  *
  * **A question Discord did not answer is not a refusal, and is not cached.** This
  * service runs on more than one machine, and each caches only what it asked. The
@@ -112,27 +105,33 @@ fun interface FeedPolicyResolver {
  * cache misses wherever they land. Two of them a moment apart on two machines put
  * the same question to Discord twice, and Discord limits `/users/@me/guilds` per
  * user (seen at one request per ~1.1 s; Discord publishes no number and changes
- * it, so the headers are what count). A short `Retry-After` is waited out and the
- * question asked once more. A longer one, a Discord failure and a network error
- * become [FeedDecision.Unavailable], which grants nothing but lets the next
- * request ask again. Only Discord rejecting the token itself (401) is a refusal.
+ * it, so the headers are what count). [DiscordApi] waits out a short `Retry-After`
+ * and asks once more. A longer one, a Discord failure and a network error become
+ * [FeedDecision.Unavailable], which grants nothing but lets the next request ask
+ * again. Only Discord rejecting the token itself (401) is a refusal.
  */
 class DiscordFeedPolicyResolver(
-    private val httpClient: HttpClient,
+    httpClient: HttpClient,
     private val guildId: String,
     private val streamHost: String,
     private val extraVideosUrl: String,
     private val testUserIds: Set<String>,
     private val demoVideosUrl: String,
-    private val json: Json = Json { ignoreUnknownKeys = true },
+    json: Json = Json { ignoreUnknownKeys = true },
     private val nowMs: () -> Long = System::currentTimeMillis,
-    private val apiBase: String = DiscordGuildAuthorizer.DISCORD_API_BASE,
+    apiBase: String = DiscordGuildAuthorizer.DISCORD_API_BASE,
     /** Waits out a short `Retry-After`. Tests replace it so they do not sleep. */
-    private val sleepMs: suspend (Long) -> Unit = { delay(it) },
+    sleepMs: suspend (Long) -> Unit = { delay(it) },
 ) : FeedPolicyResolver {
 
-    private val log = LoggerFactory.getLogger(DiscordFeedPolicyResolver::class.java)
-    private val cache = mutableMapOf<Int, CachedDecision>()
+    private val discord = DiscordApi(
+        httpClient = httpClient,
+        apiBase = apiBase,
+        json = json,
+        sleepMs = sleepMs,
+        log = LoggerFactory.getLogger(DiscordFeedPolicyResolver::class.java),
+    )
+    private val cache = mutableMapOf<String, CachedDecision>()
     private val cacheLock = Mutex()
 
     override suspend fun resolve(call: ApplicationCall): FeedDecision {
@@ -142,7 +141,7 @@ class DiscordFeedPolicyResolver(
             .orEmpty()
         if (token.isEmpty()) return FeedDecision.Denied(NOT_SIGNED_IN)
 
-        val key = token.hashCode()
+        val key = tokenCacheKey(token)
         cached(key)?.let { return it }
 
         val decision = decide(token)
@@ -153,7 +152,7 @@ class DiscordFeedPolicyResolver(
     }
 
     private suspend fun decide(token: String): FeedDecision {
-        val userId = when (val user = read("/users/@me", token, User.serializer())) {
+        val userId = when (val user = discord.read("/users/@me", token, User.serializer())) {
             is DiscordRead.Answer -> user.value.id.ifEmpty { return unavailable(retryAfterSeconds = null) }
             DiscordRead.TokenRejected -> return FeedDecision.Denied(TOKEN_REJECTED)
             is DiscordRead.NoAnswer -> return unavailable(user.retryAfterSeconds)
@@ -173,7 +172,7 @@ class DiscordFeedPolicyResolver(
                 FeedDecision.Denied(NO_DEMO_FEED)
             }
         }
-        return when (val guilds = read("/users/@me/guilds", token, ListSerializer(Guild.serializer()))) {
+        return when (val guilds = discord.read("/users/@me/guilds", token, ListSerializer(Guild.serializer()))) {
             is DiscordRead.Answer -> if (guilds.value.any { it.id == guildId }) {
                 FeedDecision.Granted(FeedPolicy(streamHost = streamHost, manifestUrl = extraVideosUrl))
             } else {
@@ -187,78 +186,7 @@ class DiscordFeedPolicyResolver(
     private fun unavailable(retryAfterSeconds: Long?) =
         FeedDecision.Unavailable(DISCORD_UNREACHABLE, retryAfterSeconds)
 
-    /**
-     * Asks Discord for [path] with the caller's [token], waiting out and retrying
-     * one short rate limit.
-     *
-     * Every non-success is logged with its status and Discord's rate-limit
-     * headers, and never with the token: the path is the only part of the request
-     * that is written down.
-     */
-    private suspend fun <T> read(path: String, token: String, serializer: KSerializer<T>): DiscordRead<T> {
-        var retried = false
-        while (true) {
-            val response = try {
-                httpClient.get("$apiBase$path") {
-                    header(HttpHeaders.Authorization, "Bearer $token")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                log.warn("Discord GET {} failed: {}", path, e::class.simpleName)
-                return DiscordRead.NoAnswer(retryAfterSeconds = null)
-            }
-
-            val status = response.status
-            if (status.isSuccess()) {
-                val value = runCatching { json.decodeFromString(serializer, response.bodyAsText()) }
-                    .getOrElse {
-                        log.warn("Discord GET {} -> {} with a body that does not parse", path, status.value)
-                        return DiscordRead.NoAnswer(retryAfterSeconds = null)
-                    }
-                return DiscordRead.Answer(value)
-            }
-
-            val retryAfterMs = if (status == HttpStatusCode.TooManyRequests) {
-                retryAfterMs(response).also {
-                    log.warn(
-                        "Discord GET {} -> 429, retry after {} ms (scope {}, global {}, bucket {})",
-                        path,
-                        it,
-                        response.headers["X-RateLimit-Scope"],
-                        response.headers["X-RateLimit-Global"],
-                        response.headers["X-RateLimit-Bucket"],
-                    )
-                }
-            } else {
-                log.warn("Discord GET {} -> {}", path, status.value)
-                null
-            }
-            when {
-                // The token itself is refused: an answer about this caller, so a
-                // refusal. Any other status says nothing about who is asking.
-                status == HttpStatusCode.Unauthorized -> return DiscordRead.TokenRejected
-                !retried && retryAfterMs != null && retryAfterMs <= MAX_RETRY_WAIT_MS -> {
-                    retried = true
-                    sleepMs(retryAfterMs)
-                }
-                else -> return DiscordRead.NoAnswer(retryAfterMs?.let { (it + 999) / 1000 })
-            }
-        }
-    }
-
-    /**
-     * How long Discord asked to wait: the body's `retry_after`, which has a
-     * fraction, or else the whole seconds of `Retry-After`. Null when it said
-     * neither, which is never waited on.
-     */
-    private suspend fun retryAfterMs(response: HttpResponse): Long? {
-        val seconds = runCatching { json.decodeFromString<RateLimited>(response.bodyAsText()).retryAfter }.getOrNull()
-            ?: response.headers[HttpHeaders.RetryAfter]?.trim()?.toDoubleOrNull()
-        return seconds?.takeIf { it >= 0 }?.let { (it * 1000).toLong() }
-    }
-
-    private suspend fun cached(key: Int): FeedDecision? = cacheLock.withLock {
+    private suspend fun cached(key: String): FeedDecision? = cacheLock.withLock {
         val hit = cache[key] ?: return@withLock null
         if (hit.expiresAtMs <= nowMs()) {
             cache.remove(key)
@@ -268,7 +196,7 @@ class DiscordFeedPolicyResolver(
         }
     }
 
-    private suspend fun remember(key: Int, decision: FeedDecision) = cacheLock.withLock {
+    private suspend fun remember(key: String, decision: FeedDecision) = cacheLock.withLock {
         if (cache.size >= DiscordGuildAuthorizer.MAX_CACHE_ENTRIES) cache.clear()
         cache[key] = CachedDecision(decision, nowMs() + CACHE_TTL_MS)
     }
@@ -281,32 +209,9 @@ class DiscordFeedPolicyResolver(
     @Serializable
     private data class Guild(val id: String)
 
-    /** The body of a Discord 429. */
-    @Serializable
-    private data class RateLimited(@SerialName("retry_after") val retryAfter: Double)
-
-    /** What asking Discord came to. */
-    private sealed interface DiscordRead<out T> {
-        data class Answer<T>(val value: T) : DiscordRead<T>
-
-        /** Discord refused the token (401). */
-        data object TokenRejected : DiscordRead<Nothing>
-
-        /** Rate-limited, failing or unreachable: nothing is known about the caller. */
-        data class NoAnswer(val retryAfterSeconds: Long?) : DiscordRead<Nothing>
-    }
-
     companion object {
         /** Five minutes, matching [DiscordGuildAuthorizer.CACHE_TTL_MS]. */
         const val CACHE_TTL_MS = DiscordGuildAuthorizer.CACHE_TTL_MS
-
-        /**
-         * The longest `Retry-After` waited out inside one request. A launch's two
-         * requests on two machines are under a second apart, so the wait they
-         * cause is about that long; anything much longer is better answered with
-         * a 503 than with a request the app sits on.
-         */
-        const val MAX_RETRY_WAIT_MS = 2_000L
 
         const val NOT_SIGNED_IN = "Connect to Discord to load the feed."
         const val NOT_A_MEMBER = "User must be on the Apollo server."

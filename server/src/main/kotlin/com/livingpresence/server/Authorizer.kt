@@ -12,6 +12,22 @@ sealed interface AuthorizationDecision {
      * the one place this service's refusals become user-facing text.
      */
     data class Denied(val reason: String) : AuthorizationDecision
+
+    /**
+     * No decision this time, because Discord did not answer the question: it
+     * rate-limited it, failed, or could not be reached.
+     *
+     * Not a [Denied]. The app treats a refusal as final: the caption loop stops
+     * and says captions stopped, and asks no more until the viewer turns them on
+     * again. A rate limit says nothing about the caller, and the route answers it
+     * with a 503, which the caption loop retries like a dropped socket. It mints
+     * nothing either, so the service still fails closed. It only tells the
+     * caller which of the two happened, as [FeedDecision.Unavailable] does for
+     * the feed.
+     *
+     * @property retryAfterSeconds When Discord said it may be asked again, if it said.
+     */
+    data class Unavailable(val reason: String, val retryAfterSeconds: Long? = null) : AuthorizationDecision
 }
 
 /**

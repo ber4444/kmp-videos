@@ -1,19 +1,25 @@
 package com.livingpresence.server
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import io.ktor.utils.io.ByteReadChannel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import org.slf4j.LoggerFactory
 
 /**
  * The identity gate.
@@ -76,14 +82,222 @@ class DiscordGuildAuthorizerTest {
     /**
      * Failing closed is the deliberate choice: an outage that let anyone mint would
      * be a window in which the gate does not exist, which is worse than captions
-     * being unavailable for its duration.
+     * being unavailable for its duration. But it is a 503, not a 403: the app's
+     * caption loop retries a 503 and stops for good on a 403.
      */
     @Test
-    fun aDiscordOutageDeniesRatherThanLettingEveryoneThrough() = testApplication {
+    fun aDiscordOutageMintsNothingAndIsNotReportedAsARefusal() = testApplication {
         val discord = HttpClient(MockEngine { throw RuntimeException("connection reset") })
+        var minted = 0
+        application { module(testConfig(), httpClient = soniox { minted++ }, authorizer = authorizer(discord)) }
+
+        assertEquals(HttpStatusCode.ServiceUnavailable, post(token = "any-token"))
+        assertEquals(0, minted)
+    }
+
+    @Test
+    fun aDiscordServerErrorMintsNothingAndIsNotReportedAsARefusal() = testApplication {
+        var minted = 0
+        val discord = discordReturning(guilds = "", status = HttpStatusCode.BadGateway)
+        application { module(testConfig(), httpClient = soniox { minted++ }, authorizer = authorizer(discord)) }
+
+        assertEquals(HttpStatusCode.ServiceUnavailable, post(token = MEMBER_TOKEN))
+        assertEquals(0, minted)
+    }
+
+    @Test
+    fun anAnswerThatDoesNotParseIsNotARefusal() = testApplication {
+        val discord = discordReturning(guilds = "<html>upstream error</html>")
         application { module(testConfig(), httpClient = soniox(), authorizer = authorizer(discord)) }
 
-        assertEquals(HttpStatusCode.Forbidden, post(token = "any-token"))
+        assertEquals(HttpStatusCode.ServiceUnavailable, post(token = MEMBER_TOKEN))
+    }
+
+    /** An outage is not remembered: the first ask after Discord recovers is answered. */
+    @Test
+    fun anOutageIsNotCached() = testApplication {
+        var discordUp = false
+        val discord = HttpClient(
+            MockEngine {
+                if (!discordUp) throw RuntimeException("connection reset")
+                respond(
+                    content = ByteReadChannel("""[{"id":"$TEST_GUILD_ID"}]"""),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+        application { module(testConfig(), httpClient = soniox(), authorizer = authorizer(discord)) }
+
+        assertEquals(HttpStatusCode.ServiceUnavailable, post(token = MEMBER_TOKEN))
+        discordUp = true
+        assertEquals(HttpStatusCode.Created, post(token = MEMBER_TOKEN))
+    }
+
+    /**
+     * Answers stay cached, refusals included: a client retrying a token Discord
+     * already refused must not become a way to spend this service's Discord limit.
+     */
+    @Test
+    fun aRejectedTokenAndANonMemberAreEachAskedAboutOnce() = testApplication {
+        val calls = mutableListOf<HttpRequestData>()
+        val discord = HttpClient(
+            MockEngine { request ->
+                calls += request
+                val stale = request.headers[HttpHeaders.Authorization] == "Bearer stale-token"
+                respond(
+                    content = ByteReadChannel(if (stale) "" else "[]"),
+                    status = if (stale) HttpStatusCode.Unauthorized else HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+        application { module(testConfig(), httpClient = soniox(), authorizer = authorizer(discord)) }
+
+        repeat(3) {
+            assertEquals(HttpStatusCode.Forbidden, post(token = "stale-token"))
+            assertEquals(HttpStatusCode.Forbidden, post(token = "outsider-token"))
+        }
+        assertEquals(2, calls.size)
+    }
+
+    /**
+     * The caption half of the 2026-12-06 incident. At a launch the app asks for its
+     * feed policy and then, once a video plays, for a caption key. With two Fly
+     * machines up those can land on different machines, so the second machine asks
+     * Discord about the same token a moment after the first did, and Discord
+     * rate-limits it. As a refusal, that 429 stopped the member's captions and was
+     * cached for five minutes.
+     */
+    @Test
+    fun aMemberIsMintedForOnASecondMachineThatDiscordRateLimits() {
+        val discord = RateLimitedDiscord()
+        var minted = 0
+
+        // Machine A: the launch's feed policy request.
+        testApplication {
+            application {
+                module(
+                    testConfig(),
+                    httpClient = soniox { minted++ },
+                    authorizer = discord.captionMachine(),
+                    feedPolicy = discord.feedMachine(),
+                )
+            }
+            assertEquals(HttpStatusCode.OK, feedPolicy(token = MEMBER_TOKEN).status)
+        }
+        discord.now += 250
+
+        // Machine B: the first caption key, a quarter of a second later.
+        testApplication {
+            application {
+                module(
+                    testConfig(),
+                    httpClient = soniox { minted++ },
+                    authorizer = discord.captionMachine(),
+                    feedPolicy = discord.feedMachine(),
+                )
+            }
+            assertEquals(HttpStatusCode.Created, post(token = MEMBER_TOKEN))
+        }
+        assertEquals(1, discord.rateLimited, "the reproduction must actually have hit the limit")
+        assertEquals(1, minted)
+    }
+
+    /**
+     * A wait too long to sit on is a 503 carrying Discord's `Retry-After`, and is
+     * not cached: once the limit has passed, the same machine mints.
+     */
+    @Test
+    fun aLongRateLimitIsReportedAsUnavailableAndNotRemembered() {
+        val discord = RateLimitedDiscord(windowMs = 30_000)
+        var minted = 0
+
+        testApplication {
+            application { module(testConfig(), httpClient = soniox(), authorizer = discord.captionMachine()) }
+            assertEquals(HttpStatusCode.Created, post(token = MEMBER_TOKEN))
+        }
+        discord.now += 250
+
+        testApplication {
+            application {
+                module(testConfig(), httpClient = soniox { minted++ }, authorizer = discord.captionMachine())
+            }
+
+            val limited = mint(token = MEMBER_TOKEN)
+            assertEquals(HttpStatusCode.ServiceUnavailable, limited.status)
+            assertEquals("30", limited.headers[HttpHeaders.RetryAfter])
+            assertEquals(0, minted)
+
+            discord.now += 30_000
+            assertEquals(HttpStatusCode.Created, post(token = MEMBER_TOKEN))
+            assertEquals(1, minted)
+        }
+    }
+
+    /**
+     * The review account is the one an app-store reviewer is using. It reaches the
+     * identity read only after the guild check, and that read can be rate-limited
+     * too: the feed policy asked `/users/@me` for the same token a moment earlier.
+     * It used to read as "not a review account", a cached 403.
+     */
+    @Test
+    fun aReviewAccountWhoseIdentityReadIsRateLimitedIsNotRefused() {
+        val discord = RateLimitedDiscord(
+            windowMs = 30_000,
+            limited = setOf(RateLimitedDiscord.ME),
+            userIds = mapOf(REVIEWER_TOKEN to REVIEWER_ID),
+            isMember = { false },
+        )
+
+        testApplication {
+            application {
+                module(
+                    testConfig(),
+                    httpClient = soniox(),
+                    authorizer = discord.captionMachine(setOf(REVIEWER_ID)),
+                    feedPolicy = discord.feedMachine(setOf(REVIEWER_ID)),
+                )
+            }
+            assertEquals(HttpStatusCode.OK, feedPolicy(token = REVIEWER_TOKEN).status)
+        }
+        discord.now += 250
+
+        testApplication {
+            application {
+                module(testConfig(), httpClient = soniox(), authorizer = discord.captionMachine(setOf(REVIEWER_ID)))
+            }
+            assertEquals(HttpStatusCode.ServiceUnavailable, post(token = REVIEWER_TOKEN))
+
+            discord.now += 30_000
+            assertEquals(HttpStatusCode.Created, post(token = REVIEWER_TOKEN))
+        }
+    }
+
+    /**
+     * What the 2026-12-06 logs could not say: which status Discord answered.
+     * The status is written down under this class's name, and the token never is.
+     */
+    @Test
+    fun aDiscordRefusalIsLoggedWithItsStatusAndWithoutTheToken() {
+        val discord = RateLimitedDiscord(windowMs = 30_000)
+        val logged = ListAppender<ILoggingEvent>().apply { start() }
+        val logger = LoggerFactory.getLogger(DiscordGuildAuthorizer::class.java) as Logger
+        logger.addAppender(logged)
+        try {
+            repeat(2) {
+                testApplication {
+                    application { module(testConfig(), httpClient = soniox(), authorizer = discord.captionMachine()) }
+                    post(token = MEMBER_TOKEN)
+                }
+            }
+        } finally {
+            logger.detachAppender(logged)
+        }
+
+        val lines = logged.list.map { it.formattedMessage }
+        assertTrue(lines.any { "/users/@me/guilds -> 429" in it }, "logged: $lines")
+        assertTrue(lines.none { MEMBER_TOKEN in it }, "logged: $lines")
     }
 
     @Test
@@ -265,11 +479,19 @@ class DiscordGuildAuthorizerTest {
         },
     )
 
-    private suspend fun io.ktor.server.testing.ApplicationTestBuilder.post(token: String) =
+    private suspend fun ApplicationTestBuilder.post(token: String) = mint(token).status
+
+    private suspend fun ApplicationTestBuilder.mint(token: String) =
         client.post(TEMPORARY_KEY_PATH) {
             header("Fly-Client-IP", "1.1.1.1")
             header(HttpHeaders.Authorization, "Bearer $token")
-        }.status
+        }
+
+    private suspend fun ApplicationTestBuilder.feedPolicy(token: String) =
+        client.get(FEED_POLICY_PATH) {
+            header("Fly-Client-IP", "1.1.1.1")
+            header(HttpHeaders.Authorization, "Bearer $token")
+        }
 
     private fun authorizer(discord: HttpClient) = DiscordGuildAuthorizer(discord, TEST_GUILD_ID)
 

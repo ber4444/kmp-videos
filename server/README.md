@@ -37,8 +37,9 @@ GET  /health                    ->  200 {"status": "ok"}
 ```
 
 Failure modes the client distinguishes: `429` (rate limited — retry), `502`
-(Soniox refused *our* key — retry, and check the logs), `403` (this caller is not
-allowed one — stop).
+(Soniox refused *our* key — retry, and check the logs), `503` (Discord did not
+answer the membership check — retry), `403` (this caller is not allowed one —
+stop).
 
 `/v1/feed/policy` answers "where are this account's videos". Both fields are
 addresses, not permissions: the apps hold no stream host and no manifest URL of
@@ -130,10 +131,23 @@ This does put the Soniox bill behind an account given to strangers. What bounds 
 is what bounds every other caller — the per-client rate limit and the one-hour
 session cap — rather than the list being short.
 
-It **fails closed** — a rejected token, a non-member, and a Discord outage all
-deny — and matches on the guild snowflake only, never the name, since guild names
-are not unique. Answers are cached for five minutes keyed on a hash of the token,
-because a long video's reconnects would otherwise become a stream of Discord calls.
+It **fails closed**: a rejected token and a non-member get a `403`, and a Discord
+outage mints nothing. It matches on the guild snowflake only, never the name,
+since guild names are not unique. Answers are cached for five minutes, keyed on
+the token's SHA-256, because a long video's reconnects would otherwise become a
+stream of Discord calls.
+
+**A question Discord did not answer is a `503`, not a `403`, and is not cached**:
+a rate limit, a Discord error, a network failure, or a body that does not parse.
+The `503` carries Discord's `Retry-After` when it gave one. The app's caption loop
+retries a `503` like a dropped socket and stops for good on a `403`. At a launch
+the feed policy and the first caption key ask Discord about the same token within
+a second, and with two machines up they can land on different machines, so the
+second ask can be rate-limited (see [Feed policy](#feed-policy)). The two checks
+ask Discord the same way (`DiscordApi`): a `Retry-After` of up to two seconds is
+waited out and the question asked once more. The review account's identity read
+follows the same rule, so a rate-limited reviewer gets a `503` rather than "not a
+member".
 
 `APOLLO_GUILD_ID` is required and startup fails without it: an unset guild id could
 only mean "mint for everyone", and a service that silently stops checking identity
@@ -176,8 +190,8 @@ Properties covered by `FeedPolicyRouteTest`:
   check.
 - **A refusal leaks nothing**, including the host it is refusing access to.
 
-Like the caption route it fails closed and caches per token for five minutes,
-but only answers are cached. A `503` grants nothing either, and it tells the app
+Like the caption route it fails closed and caches only answers, per token, for
+five minutes. A `503` grants nothing either, and it tells the app
 "ask again" rather than "no": the app keeps the stored session and offers a
 retry, where a `403` signs the account out at the gate.
 
