@@ -1,0 +1,1 @@
+com.livingpresence.inner.circle.squared:drawable/media3_notification_small_icon = 0x7f050058
