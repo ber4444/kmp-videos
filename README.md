@@ -143,8 +143,13 @@ iOS and wasm purely from `commonMain`. The Android playback engine that consumes
 it is **owned by a `MediaLibraryService`** in `composeApp/src/androidMain`, not by
 a composable, so it survives config changes and enables background audio/PiP. Its
 browse tree is also what Android Auto shows: in a car the app is an audio app that
-lists the feed and plays the ladder's audio-only tier. Android Auto runs no parked
-video apps, so video in the car is not an option there.
+lists the feed and plays the ladder's audio-only tier. A second tab lists the
+phone's finished downloads and plays them from disk, so the car has something to
+play with no signal. It shows the same downloads the phone's gallery would for
+whoever is signed in. Android Auto runs no parked
+video apps, so video in the car is not an option there. While the phone is
+connected to Android Auto, it plays audio only too, whether a video started before
+or after connecting, and it takes the video back once the car is gone.
 
 ### Explicit API mode
 

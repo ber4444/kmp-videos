@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -56,7 +57,7 @@ import com.livingpresence.inner.circle.squared.discord.rememberDiscordSessionSto
 import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.ExtraVideoCatalog
 
-private object AppRoute {
+internal object AppRoute {
     const val Landing = "landing"
     const val Gallery = "gallery"
     const val PlayerEventNumberArg = "eventNumber"
@@ -65,8 +66,14 @@ private object AppRoute {
     fun player(eventNumber: Int): String = "player/$eventNumber"
 }
 
+/**
+ * The whole app: the landing page, the gallery and the player.
+ *
+ * @param navController Hoisted so a test can drive navigation and inspect the
+ *   back stack; every host takes the default.
+ */
 @Composable
-internal fun App() {
+internal fun App(navController: NavHostController = rememberNavController()) {
     InnerCircleSquaredTheme {
         val viewModelStoreOwner = remember {
             object : ViewModelStoreOwner {
@@ -81,11 +88,19 @@ internal fun App() {
 
         CompositionLocalProvider(LocalViewModelStoreOwner provides viewModelStoreOwner) {
             // Navigation survives activity recreation; retain the feed choice
-            // with it so an anonymous concert player can reload its manifest.
+            // with it so an anonymous concert player can reload its manifest,
+            // and so a restored member destination knows to go back through
+            // the gate (see GatedDestination).
             var feedSourceName by rememberSaveable { mutableStateOf(FeedSource.DISCORD.name) }
             val mainViewModel = rememberMainViewModel(FeedSource.valueOf(feedSourceName))
             val uiState by mainViewModel.uiState.collectAsState()
-            val navController = rememberNavController()
+
+            // Start over at the landing page with nothing behind it.
+            val restartAtLanding: () -> Unit = {
+                navController.navigate(AppRoute.Landing) {
+                    popUpTo(navController.graph.id) { inclusive = true }
+                }
+            }
 
             NavHost(
                 navController = navController,
@@ -116,32 +131,37 @@ internal fun App() {
                 }
 
                 composable(route = AppRoute.Gallery) {
-                    val sessionStore = rememberDiscordSessionStore()
-                    GalleryScreen(
-                        uiState = uiState,
-                        onRetry = mainViewModel::retryLoadingVideos,
-                        onPlayEvent = { event ->
-                            mainViewModel.playVideo(event)
-                            onEventClick(event.eventNumber) {
-                                navController.navigate(AppRoute.player(event.eventNumber))
-                            }
-                        },
-                        onExit = {
-                            // Leaving public browsing preserves any saved login.
-                            // Member sign-out clears both credentials and feed.
-                            if (uiState.feedSource == FeedSource.DISCORD) {
-                                sessionStore.clear()
-                                DiscordIdentity.clear()
-                            }
-                            mainViewModel.clearFeed()
-                            feedSourceName = FeedSource.DISCORD.name
-                            // Drop the gallery so backing out of the landing page
-                            // cannot return to the feed that was just cleared.
-                            navController.navigate(AppRoute.Landing) {
-                                popUpTo(AppRoute.Gallery) { inclusive = true }
-                            }
-                        },
-                    )
+                    GatedDestination(
+                        feedSource = FeedSource.valueOf(feedSourceName),
+                        onGateSkipped = restartAtLanding,
+                    ) {
+                        val sessionStore = rememberDiscordSessionStore()
+                        GalleryScreen(
+                            uiState = uiState,
+                            onRetry = mainViewModel::retryLoadingVideos,
+                            onPlayEvent = { event ->
+                                mainViewModel.playVideo(event)
+                                onEventClick(event.eventNumber) {
+                                    navController.navigate(AppRoute.player(event.eventNumber))
+                                }
+                            },
+                            onExit = {
+                                // Leaving public browsing preserves any saved login.
+                                // Member sign-out clears both credentials and feed.
+                                if (uiState.feedSource == FeedSource.DISCORD) {
+                                    sessionStore.clear()
+                                    DiscordIdentity.clear()
+                                }
+                                mainViewModel.clearFeed()
+                                feedSourceName = FeedSource.DISCORD.name
+                                // Drop the gallery so backing out of the landing page
+                                // cannot return to the feed that was just cleared.
+                                navController.navigate(AppRoute.Landing) {
+                                    popUpTo(AppRoute.Gallery) { inclusive = true }
+                                }
+                            },
+                        )
+                    }
                 }
 
                 composable(
@@ -152,44 +172,86 @@ internal fun App() {
                         },
                     ),
                 ) { backStackEntry ->
-                    val arguments = checkNotNull(backStackEntry.arguments)
-                    val eventNumber = arguments.read { getInt(AppRoute.PlayerEventNumberArg) }
+                    GatedDestination(
+                        feedSource = FeedSource.valueOf(feedSourceName),
+                        onGateSkipped = restartAtLanding,
+                    ) {
+                        val arguments = checkNotNull(backStackEntry.arguments)
+                        val eventNumber = arguments.read { getInt(AppRoute.PlayerEventNumberArg) }
 
-                    // The feed is what knows a manifest extra's URL: unlike a
-                    // numbered event, it cannot be rebuilt from the number. After
-                    // process death the back stack is restored before the feed
-                    // reloads, so wait for it rather than play the wrong stream —
-                    // and leave if the reload comes back without this entry.
-                    val event = uiState.selectedEvent?.takeIf { it.eventNumber == eventNumber }
-                        ?: uiState.availableEvents.firstOrNull { it.eventNumber == eventNumber }
-                    val isUnresolvedExtra =
-                        event == null && eventNumber >= ExtraVideoCatalog.EXTRA_EVENT_NUMBER_BASE
+                        // The feed is what knows a manifest extra's URL: unlike a
+                        // numbered event, it cannot be rebuilt from the number. After
+                        // process death the back stack is restored before the feed
+                        // reloads, so wait for it rather than play the wrong stream —
+                        // and leave if the reload comes back without this entry.
+                        val event = uiState.selectedEvent?.takeIf { it.eventNumber == eventNumber }
+                            ?: uiState.availableEvents.firstOrNull { it.eventNumber == eventNumber }
+                        val isUnresolvedExtra =
+                            event == null && eventNumber >= ExtraVideoCatalog.EXTRA_EVENT_NUMBER_BASE
 
-                    LaunchedEffect(isUnresolvedExtra, uiState.isLoadingVideos) {
-                        if (isUnresolvedExtra && !uiState.isLoadingVideos) {
-                            navController.popBackStack()
+                        LaunchedEffect(isUnresolvedExtra, uiState.isLoadingVideos) {
+                            if (isUnresolvedExtra && !uiState.isLoadingVideos) {
+                                navController.popBackStack()
+                            }
                         }
-                    }
 
-                    if (isUnresolvedExtra) {
-                        Box(
-                            modifier = Modifier.fillMaxSize().background(Color.Black),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(color = Color.White)
+                        if (isUnresolvedExtra) {
+                            Box(
+                                modifier = Modifier.fillMaxSize().background(Color.Black),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(color = Color.White)
+                            }
+                        } else {
+                            PlatformPlayerScreen(
+                                url = event?.streamUrl ?: getUrl(eventNumber),
+                                // Concerts never caption: no transcript is needed for
+                                // music, and Soniox is metered per anonymous viewer.
+                                captionsAvailable = captionsAvailableFor(uiState.feedSource, eventNumber),
+                                onClose = navController::popBackStack,
+                            )
                         }
-                    } else {
-                        PlatformPlayerScreen(
-                            url = event?.streamUrl ?: getUrl(eventNumber),
-                            // Concerts never caption: no transcript is needed for
-                            // music, and Soniox is metered per anonymous viewer.
-                            captionsAvailable = captionsAvailableFor(uiState.feedSource, eventNumber),
-                            onClose = navController::popBackStack,
-                        )
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * Draws [content], a destination past the landing page, unless the member feed
+ * got there without passing the landing page's Discord gate. In that case it
+ * draws nothing and calls [onGateSkipped] instead.
+ *
+ * Only a back stack restored after process death gets here that way. Android
+ * saves Navigation's back stack with the activity. When it kills the app's
+ * process in the background to reclaim memory, returning to the task brings
+ * the app back on the gallery or a player. (Installing over the app doesn't do
+ * this: Android drops the task's saved state then, so the app starts fresh on
+ * the landing page.) But [DiscordIdentity] keeps the access token in memory only. The restored member
+ * feed then asks `:server` for its policy with no token, is issued nothing, and
+ * the gallery says "No events available" (a numbered event's player gets no
+ * stream host either). The landing page is what turns the stored refresh token
+ * back into an access token and re-checks membership, and it forwards to the
+ * gallery by itself once it has. Concerts need no token, so they restore in place.
+ *
+ * Decided once, when the destination is first composed. Signing out clears the
+ * token on the way to the landing page, and the gallery still animating out must
+ * not navigate there a second time.
+ */
+@Composable
+private fun GatedDestination(
+    feedSource: FeedSource,
+    onGateSkipped: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val gateSkipped = remember {
+        feedSource == FeedSource.DISCORD && !DiscordIdentity.isConnected
+    }
+    if (gateSkipped) {
+        LaunchedEffect(Unit) { onGateSkipped() }
+    } else {
+        content()
     }
 }
 
@@ -263,10 +325,7 @@ internal fun GalleryScreen(
 
     // A failed public manifest must not reveal members' downloads as its fallback.
     val visibleDownloads = remember(uiState.feedSource, downloadStates) {
-        downloadStates.filterKeys { number ->
-            (number >= FeedConfig.CONCERT_EVENT_NUMBER_BASE) ==
-                (uiState.feedSource == FeedSource.CONCERTS)
-        }
+        downloadStates.visibleIn(uiState.feedSource)
     }
     val offlineEvents = remember(uiState.videoLoadError, uiState.availableEvents, visibleDownloads) {
         val shouldFallback = uiState.videoLoadError != null || uiState.availableEvents.isEmpty()

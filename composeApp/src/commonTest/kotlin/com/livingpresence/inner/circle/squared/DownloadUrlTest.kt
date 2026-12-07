@@ -81,4 +81,13 @@ class OfflineEventsTest {
 
         assertEquals("Trio, Saturday November 21", events.single().title)
     }
+
+    @Test
+    fun eachFeedSeesOnlyItsOwnDownloads() {
+        val downloads = listOf(3, 10_000, 999_999, 1_000_000, 1_000_007)
+            .associateWith { EventDownloadState(it, DownloadStatus.COMPLETED, 100f) }
+
+        assertEquals(listOf(3, 10_000, 999_999), downloads.visibleIn(FeedSource.DISCORD).keys.toList())
+        assertEquals(listOf(1_000_000, 1_000_007), downloads.visibleIn(FeedSource.CONCERTS).keys.toList())
+    }
 }

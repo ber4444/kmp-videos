@@ -19,7 +19,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Owns the playback [ExoPlayer] + [MediaSession] so playback survives config
@@ -33,7 +35,7 @@ import kotlinx.coroutines.launch
  * service ownership.
  *
  * It is a [MediaLibraryService] rather than a plain session service so Android Auto can
- * browse and play the feed: see [CarLibraryCallback]. The car binds it over
+ * browse and play the feed and the downloads: see [CarLibraryCallback]. The car binds it over
  * `android.media.browse.MediaBrowserService`, which is why the manifest exports it.
  */
 internal class PlaybackService : MediaLibraryService() {
@@ -124,21 +126,33 @@ internal class PlaybackService : MediaLibraryService() {
 
         val client = createHttpClient().also { httpClient = it }
         val lastPlayed = LastPlayedStore.create(this)
-        // Remember the feed entry that is playing, whoever started it, so the car's play
-        // button can bring it back after the playlist is gone.
+        // Remember the feed entry or download that is playing, whoever started it, so the
+        // car's play button can bring it back after the playlist is gone.
         player.addListener(
             object : Player.Listener {
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     mediaItem?.mediaId
-                        ?.takeIf { CarMediaIds.eventNumberOf(it) != null }
+                        ?.takeIf(CarMediaIds::isResumable)
                         ?.let { lastPlayed.mediaId = it }
                 }
             },
+        )
+        // The same download index the gallery reads. Off the main thread, because it is a
+        // SQLite query and the car asks for it on every browse of the root.
+        val downloadCenter = runCatching { DownloadCenter.get(this) }.getOrNull()
+        val downloads = CarDownloads(
+            states = {
+                withContext(Dispatchers.IO) {
+                    downloadCenter?.indexSnapshot()?.mapValues { (_, state) -> state.toCommon() }.orEmpty()
+                }
+            },
+            indexChanges = downloadCenter?.changes ?: emptyFlow(),
         )
         val callback = CarLibraryCallback(
             appPackageName = packageName,
             scope = serviceScope,
             catalog = CarCatalog(client),
+            downloads = downloads,
             resolveItem = CarItemResolver(this, client)::resolve,
             lastPlayed = lastPlayed,
             // The car's "connect on your phone" message opens what the notification opens.
@@ -149,8 +163,17 @@ internal class PlaybackService : MediaLibraryService() {
         sessionActivityIntent?.let { sessionBuilder.setSessionActivity(it) }
         val librarySession = sessionBuilder.build()
         session = librarySession
-        // A sign-in or sign-out on the phone reaches a connected car's list.
-        serviceScope.launch { callback.notifyFeedChanges(librarySession) }
+        // A sign-in or sign-out on the phone, or a download finishing, reaches a connected
+        // car's lists.
+        serviceScope.launch { callback.notifyChanges(librarySession) }
+
+        // Plugged into Android Auto, the phone plays audio only: what it is showing goes to
+        // the car's audio-only item, as if the car had picked it, and plays on through the
+        // pause Android Auto's audio focus causes. See CarProjection.
+        CarProjection.watch(this)
+        serviceScope.launch {
+            player.followCarConnection(CarProjection.connected, callback::onCarConnected)
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session

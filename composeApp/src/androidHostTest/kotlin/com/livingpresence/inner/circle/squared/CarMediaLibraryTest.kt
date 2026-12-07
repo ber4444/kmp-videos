@@ -8,6 +8,7 @@ import android.os.Looper
 import androidx.core.os.BundleCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.LibraryResult
@@ -31,6 +32,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -70,6 +72,11 @@ class CarMediaLibraryTest {
     private val resolved = mutableListOf<EventInfo>()
     private var captionStops = 0
 
+    /** What the download index holds, as `DownloadCenter.indexSnapshot` reads it. */
+    private var downloadStates: Map<Int, EventDownloadState> = emptyMap()
+    private val memberSignedIn = MutableStateFlow(false)
+    private val downloadIndexChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
     @Before
     fun setUp() {
         lastPlayed = LastPlayedStore(context.getSharedPreferences("car_playback_test", Context.MODE_PRIVATE))
@@ -88,12 +95,18 @@ class CarMediaLibraryTest {
     private fun callback(
         catalog: CarCatalog = CarCatalog(FailingHttpClient, publishedFeed = MutableStateFlow(feed)),
         openApp: PendingIntent? = null,
+        carConnected: Boolean = false,
     ) = CarLibraryCallback(
         appPackageName = context.packageName,
         // Nothing here really suspends (fake feed, fake resolver), so every future
         // completes before the call returns.
         scope = CoroutineScope(Dispatchers.Unconfined),
         catalog = catalog,
+        downloads = CarDownloads(
+            states = { downloadStates },
+            indexChanges = downloadIndexChanges,
+            memberSignedIn = memberSignedIn,
+        ),
         resolveItem = { event ->
             resolved += event
             playbackMediaItem(
@@ -105,6 +118,7 @@ class CarMediaLibraryTest {
         lastPlayed = lastPlayed,
         openApp = openApp,
         stopCaptions = { captionStops++ },
+        carConnected = { carConnected },
     )
 
     private fun controller(packageName: String, trusted: Boolean) =
@@ -129,6 +143,16 @@ class CarMediaLibraryTest {
         assertNull(CarMediaIds.eventNumberOf(CarMediaIds.ROOT))
         assertNull(CarMediaIds.eventNumberOf("event:abc"))
         assertNull(CarMediaIds.eventNumberOf("42"))
+
+        assertEquals(15, CarMediaIds.downloadNumberOf(CarMediaIds.forDownload(15)))
+        assertNull(CarMediaIds.downloadNumberOf("event:15"), "an event is not a download")
+        assertNull(CarMediaIds.eventNumberOf("download:15"), "nor a download an event")
+        assertNull(CarMediaIds.downloadNumberOf(CarMediaIds.DOWNLOADS))
+
+        assertTrue(CarMediaIds.isResumable("event:42"))
+        assertTrue(CarMediaIds.isResumable("download:15"))
+        assertFalse(CarMediaIds.isResumable(CarMediaIds.DOWNLOADS))
+        assertFalse(CarMediaIds.isResumable(""))
     }
 
     @Test
@@ -146,7 +170,7 @@ class CarMediaLibraryTest {
         assertEquals(LibraryResult.RESULT_SUCCESS, root.resultCode)
         assertEquals(CarMediaIds.ROOT, root.value?.mediaId)
 
-        val children = callback().onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
+        val children = callback().onGetChildren(session, androidAuto, CarMediaIds.FEED, 0, Int.MAX_VALUE, null).get()
 
         val items = children.value.orEmpty()
         assertEquals(listOf("event:42", "event:7"), items.map { it.mediaId })
@@ -158,13 +182,15 @@ class CarMediaLibraryTest {
     @Test
     fun anUntrustedAppLearnsNothingAboutTheFeed() {
         assertEquals(SessionError.ERROR_PERMISSION_DENIED, session.callbackRoot(stranger).resultCode)
-        val children = callback().onGetChildren(session, stranger, CarMediaIds.ROOT, 0, 10, null).get()
-        assertEquals(SessionError.ERROR_PERMISSION_DENIED, children.resultCode)
+        for (parentId in listOf(CarMediaIds.ROOT, CarMediaIds.FEED)) {
+            val children = callback().onGetChildren(session, stranger, parentId, 0, 10, null).get()
+            assertEquals(SessionError.ERROR_PERMISSION_DENIED, children.resultCode, parentId)
+            // Nor is it told when the feed changes: only subscribers are, and it cannot subscribe.
+            val subscription = callback().onSubscribe(session, stranger, parentId, null).get()
+            assertEquals(SessionError.ERROR_PERMISSION_DENIED, subscription.resultCode, parentId)
+        }
         val item = callback().onGetItem(session, stranger, "event:42").get()
         assertEquals(SessionError.ERROR_PERMISSION_DENIED, item.resultCode)
-        // Nor is it told when the feed changes: only subscribers are, and it cannot subscribe.
-        val subscription = callback().onSubscribe(session, stranger, CarMediaIds.ROOT, null).get()
-        assertEquals(SessionError.ERROR_PERMISSION_DENIED, subscription.resultCode)
     }
 
     /**
@@ -182,7 +208,7 @@ class CarMediaLibraryTest {
         )
         val nothing = CarCatalog(FailingHttpClient, concertsManifestUrl = { "" }, publishedFeed = MutableStateFlow(emptyList()))
 
-        val children = callback(nothing, openApp).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
+        val children = callback(nothing, openApp).onGetChildren(session, androidAuto, CarMediaIds.FEED, 0, Int.MAX_VALUE, null).get()
 
         assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, children.resultCode)
         val error = assertNotNull(children.sessionError)
@@ -195,11 +221,11 @@ class CarMediaLibraryTest {
         // The app's own browser gets the same answer; an untrusted one still learns nothing.
         assertEquals(
             SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED,
-            callback(nothing).onGetChildren(session, ownApp, CarMediaIds.ROOT, 0, 10, null).get().resultCode,
+            callback(nothing).onGetChildren(session, ownApp, CarMediaIds.FEED, 0, 10, null).get().resultCode,
         )
         assertEquals(
             SessionError.ERROR_PERMISSION_DENIED,
-            callback(nothing).onGetChildren(session, stranger, CarMediaIds.ROOT, 0, 10, null).get().resultCode,
+            callback(nothing).onGetChildren(session, stranger, CarMediaIds.FEED, 0, 10, null).get().resultCode,
         )
     }
 
@@ -208,7 +234,7 @@ class CarMediaLibraryTest {
         val nothing = CarCatalog(FailingHttpClient, concertsManifestUrl = { "" }, publishedFeed = MutableStateFlow(emptyList()))
 
         val error = assertNotNull(
-            callback(nothing).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get().sessionError,
+            callback(nothing).onGetChildren(session, androidAuto, CarMediaIds.FEED, 0, Int.MAX_VALUE, null).get().sessionError,
         )
 
         assertEquals(CAR_NOTHING_TO_LIST_MESSAGE, error.message)
@@ -224,7 +250,7 @@ class CarMediaLibraryTest {
             publishedFeed = MutableStateFlow(emptyList()),
         )
 
-        val children = callback(concerts).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
+        val children = callback(concerts).onGetChildren(session, androidAuto, CarMediaIds.FEED, 0, Int.MAX_VALUE, null).get()
 
         assertEquals(LibraryResult.RESULT_SUCCESS, children.resultCode)
         assertEquals(listOf("Night One"), children.value.orEmpty().map { it.mediaMetadata.title.toString() })
@@ -238,7 +264,7 @@ class CarMediaLibraryTest {
             publishedFeed = MutableStateFlow(emptyList()),
         )
 
-        val children = callback(noConcerts).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
+        val children = callback(noConcerts).onGetChildren(session, androidAuto, CarMediaIds.FEED, 0, Int.MAX_VALUE, null).get()
 
         assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, children.resultCode)
     }
@@ -256,7 +282,7 @@ class CarMediaLibraryTest {
             publishedFeed = MutableStateFlow(emptyList()),
         )
 
-        val children = callback(unreachable).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
+        val children = callback(unreachable).onGetChildren(session, androidAuto, CarMediaIds.FEED, 0, Int.MAX_VALUE, null).get()
 
         assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, children.resultCode)
     }
@@ -269,14 +295,14 @@ class CarMediaLibraryTest {
             publishedFeed = MutableStateFlow(emptyList()),
         )
 
-        val children = callback(broken).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
+        val children = callback(broken).onGetChildren(session, androidAuto, CarMediaIds.FEED, 0, Int.MAX_VALUE, null).get()
 
         assertEquals(SessionError.ERROR_IO, children.resultCode)
     }
 
     @Test
     fun aPagePastTheEndOfTheFeedIsEmptyNotAnError() {
-        val children = callback().onGetChildren(session, androidAuto, CarMediaIds.ROOT, 1, Int.MAX_VALUE, null).get()
+        val children = callback().onGetChildren(session, androidAuto, CarMediaIds.FEED, 1, Int.MAX_VALUE, null).get()
 
         assertEquals(LibraryResult.RESULT_SUCCESS, children.resultCode)
         assertEquals(emptyList(), children.value.orEmpty().toList())
@@ -292,7 +318,7 @@ class CarMediaLibraryTest {
         val library = callback(CarCatalog(FailingHttpClient, concertsManifestUrl = { "" }))
         val feedPlayer = ExoPlayer.Builder(context).build()
         val feedSession = MediaLibrarySession.Builder(context, feedPlayer, library).setId("car-feed-test").build()
-        val watcher = CoroutineScope(Dispatchers.Unconfined).launch { library.notifyFeedChanges(feedSession) }
+        val watcher = CoroutineScope(Dispatchers.Unconfined).launch { library.notifyChanges(feedSession) }
         val changed = mutableListOf<String>()
         val browserFuture = MediaBrowser.Builder(context, feedSession.token)
             .setListener(
@@ -310,13 +336,15 @@ class CarMediaLibraryTest {
             .buildAsync()
         try {
             val browser = browserFuture.await()
-            assertEquals(LibraryResult.RESULT_SUCCESS, browser.subscribe(CarMediaIds.ROOT, null).await().resultCode)
-            // Cold start, signed out, no concerts: the car is told to connect on the phone.
-            // The subscription survives the error, which is what lets the publish reach it.
-            browser.rootChildren().let { coldStart ->
+            assertEquals(LibraryResult.RESULT_SUCCESS, browser.subscribe(CarMediaIds.FEED, null).await().resultCode)
+            // Cold start, signed out, no concerts: the Feed tab tells the car to connect on the
+            // phone. The subscription survives the error, which is what lets the publish reach
+            // it, and the root still lists the tab.
+            browser.children(CarMediaIds.FEED).let { coldStart ->
                 assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, coldStart.resultCode)
                 assertEquals(CAR_NOTHING_TO_LIST_MESSAGE, coldStart.sessionError?.message)
             }
+            assertEquals(listOf(CarMediaIds.FEED), browser.childIds(CarMediaIds.ROOT))
             // Media3 notifies once on subscribing; only what follows a publish counts here.
             idleMainLooper()
             changed.clear()
@@ -324,8 +352,8 @@ class CarMediaLibraryTest {
             PublishedFeed.publish(feed)
             idleMainLooper()
 
-            assertEquals(listOf(CarMediaIds.ROOT), changed)
-            browser.rootChildren().let { signedIn ->
+            assertEquals(listOf(CarMediaIds.FEED), changed)
+            browser.children(CarMediaIds.FEED).let { signedIn ->
                 assertEquals(LibraryResult.RESULT_SUCCESS, signedIn.resultCode, "the message gives way to the feed")
                 assertEquals(listOf("event:42", "event:7"), signedIn.value?.map { it.mediaId })
             }
@@ -334,13 +362,245 @@ class CarMediaLibraryTest {
             PublishedFeed.clear()
             idleMainLooper()
 
-            assertEquals(listOf(CarMediaIds.ROOT), changed, "signing out must reach the car too")
-            assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, browser.rootChildren().resultCode)
+            assertEquals(listOf(CarMediaIds.FEED), changed, "signing out must reach the car too")
+            assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, browser.children(CarMediaIds.FEED).resultCode)
         } finally {
             watcher.cancel()
             MediaBrowser.releaseFuture(browserFuture)
             feedSession.release()
             feedPlayer.release()
+        }
+    }
+
+    @Test
+    fun theRootListsTheFeedAndTheDownloadsAsTabs() {
+        downloaded(concertDownload)
+
+        val folders = carLists(CarMediaIds.ROOT).value.orEmpty()
+
+        assertEquals(listOf(CarMediaIds.FEED, CarMediaIds.DOWNLOADS), folders.map { it.mediaId })
+        assertEquals(listOf("Feed", "Downloads"), folders.map { it.mediaMetadata.title.toString() })
+        assertTrue(folders.all { it.mediaMetadata.isBrowsable == true && it.mediaMetadata.isPlayable == false })
+        // Media3's default onSubscribe asks onGetItem, so a car can subscribe to each tab.
+        for (folder in listOf(CarMediaIds.FEED, CarMediaIds.DOWNLOADS)) {
+            assertEquals(folder, callback().onGetItem(session, androidAuto, folder).get().value?.mediaId)
+            assertEquals(LibraryResult.RESULT_SUCCESS, callback().onSubscribe(session, androidAuto, folder, null).get().resultCode)
+        }
+    }
+
+    @Test
+    fun withNothingFinishedTheRootHasNoDownloadsTab() {
+        assertEquals(listOf(CarMediaIds.FEED), carLists(CarMediaIds.ROOT).ids(), "nothing downloaded")
+
+        downloaded(unfinished(CONCERT_DOWNLOAD_NUMBER, DownloadStatus.DOWNLOADING))
+        assertEquals(listOf(CarMediaIds.FEED), carLists(CarMediaIds.ROOT).ids(), "nothing finished")
+
+        downloaded(memberDownload)
+        assertEquals(listOf(CarMediaIds.FEED), carLists(CarMediaIds.ROOT).ids(), "only a member's, and nobody signed in")
+    }
+
+    @Test
+    fun downloadsListsCompletedDownloadsOnlyWithTheirTitles() {
+        memberSignedIn.value = true
+        downloaded(
+            memberDownload,
+            unfinished(16, DownloadStatus.QUEUED),
+            unfinished(17, DownloadStatus.WAITING),
+            unfinished(18, DownloadStatus.DOWNLOADING),
+            unfinished(19, DownloadStatus.FAILED),
+            unfinished(20, DownloadStatus.REMOVING),
+        )
+
+        val rows = carLists(CarMediaIds.DOWNLOADS).value.orEmpty()
+
+        assertEquals(listOf("download:15"), rows.map { it.mediaId })
+        val row = rows.single()
+        assertEquals("Autumn recital", row.mediaMetadata.title)
+        assertTrue(row.mediaMetadata.isPlayable == true && row.mediaMetadata.isBrowsable == false)
+        assertEquals(
+            MediaConstants.EXTRAS_VALUE_STATUS_DOWNLOADED,
+            row.mediaMetadata.extras?.getLong(MediaConstants.EXTRAS_KEY_DOWNLOAD_STATUS),
+        )
+        assertEquals("Autumn recital", callback().onGetItem(session, androidAuto, "download:15").get().value?.mediaMetadata?.title)
+        assertEquals(
+            SessionError.ERROR_BAD_VALUE,
+            callback().onGetItem(session, androidAuto, "download:18").get().resultCode,
+            "a download still in progress is not a row",
+        )
+    }
+
+    /** The car lists what the phone's offline gallery would: one feed's downloads, by who is signed in. */
+    @Test
+    fun downloadsSplitByWhoIsSignedInAsTheGalleryDoes() {
+        downloaded(memberDownload, concertDownload)
+
+        assertEquals(listOf(CONCERT_DOWNLOAD_ID), carLists(CarMediaIds.DOWNLOADS).ids(), "signed out: concerts only")
+        assertEquals(SessionError.ERROR_BAD_VALUE, callback().onGetItem(session, androidAuto, "download:15").get().resultCode)
+        assertFailsWith<ExecutionException> { carPlays("download:15") }
+
+        memberSignedIn.value = true
+
+        assertEquals(listOf("download:15"), carLists(CarMediaIds.DOWNLOADS).ids(), "a member: members' only")
+        assertFailsWith<ExecutionException> { carPlays(CONCERT_DOWNLOAD_ID) }
+        assertEquals(MEMBER_DOWNLOAD_URI, carPlays("download:15").localConfiguration?.uri.toString())
+    }
+
+    @Test
+    fun downloadsStillLoadWhenTheFeedCannot() {
+        downloaded(concertDownload)
+        // A cold start with no signal: nothing published, and the concert list unreachable.
+        val unreachable = coldStart { CONCERTS_MANIFEST_URL }
+        // A feed whose load fails outright, which the car shows as an error.
+        val failing = coldStart { throw IOException("offline") }
+
+        // ExtraVideoCatalog reads an unreachable list as an empty one: see
+        // anUnreachableConcertsManifestReadsAsNothingToList.
+        assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, carLists(CarMediaIds.FEED, unreachable).resultCode)
+        assertEquals(SessionError.ERROR_IO, carLists(CarMediaIds.FEED, failing).resultCode)
+        for (catalog in listOf(unreachable, failing)) {
+            assertEquals(listOf(CarMediaIds.FEED, CarMediaIds.DOWNLOADS), carLists(CarMediaIds.ROOT, catalog).ids())
+            assertEquals(listOf(CONCERT_DOWNLOAD_ID), carLists(CarMediaIds.DOWNLOADS, catalog).ids())
+            assertEquals(CONCERT_DOWNLOAD_URI, carPlays(CONCERT_DOWNLOAD_ID, callback(catalog)).localConfiguration?.uri.toString())
+        }
+    }
+
+    @Test
+    fun aCarPlaysADownloadFromTheUriItWasStoredUnderAsAudioOnly() {
+        memberSignedIn.value = true
+        downloaded(memberDownload)
+        // The same event is in the feed, and the feed could resolve it: a download still
+        // plays what it stored, from disk, without asking.
+        val withSignal = callback(
+            CarCatalog(
+                FailingHttpClient,
+                publishedFeed = MutableStateFlow(
+                    feed + EventInfo(eventNumber = 15, isLive = false, durationMs = 0, title = "Autumn recital"),
+                ),
+            ),
+        )
+
+        val item = carPlays("download:15", withSignal)
+
+        assertEquals(MEMBER_DOWNLOAD_URI, item.localConfiguration?.uri.toString())
+        assertEquals(MimeTypes.APPLICATION_M3U8, item.localConfiguration?.mimeType)
+        assertEquals("download:15", item.mediaId)
+        assertEquals("Autumn recital", item.mediaMetadata.title)
+        assertTrue(resolved.isEmpty(), "a download is never resolved over the network")
+        assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes, "one muxed rendition: video off")
+        assertEquals(1, captionStops)
+    }
+
+    @Test
+    fun anUntrustedAppCannotListOrPlayDownloads() {
+        downloaded(concertDownload)
+        lastPlayed.mediaId = CONCERT_DOWNLOAD_ID
+
+        val children = callback().onGetChildren(session, stranger, CarMediaIds.DOWNLOADS, 0, 10, null).get()
+        assertEquals(SessionError.ERROR_PERMISSION_DENIED, children.resultCode)
+        assertEquals(SessionError.ERROR_PERMISSION_DENIED, callback().onGetItem(session, stranger, CONCERT_DOWNLOAD_ID).get().resultCode)
+        val subscription = callback().onSubscribe(session, stranger, CarMediaIds.DOWNLOADS, null).get()
+        assertEquals(SessionError.ERROR_PERMISSION_DENIED, subscription.resultCode)
+        assertFailsWith<ExecutionException> {
+            callback()
+                .onAddMediaItems(session, stranger, mutableListOf(MediaItem.Builder().setMediaId(CONCERT_DOWNLOAD_ID).build()))
+                .get()
+        }
+        assertFailsWith<ExecutionException> { callback().onPlaybackResumption(session, stranger, true).get() }
+        assertEquals(0, captionStops)
+        assertFalse(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+    }
+
+    @Test
+    fun aDownloadResumesWithNoNetwork() {
+        downloaded(concertDownload)
+        lastPlayed.mediaId = CONCERT_DOWNLOAD_ID
+        val offline = callback(coldStart { throw IOException("offline") })
+
+        val resumed = offline.onPlaybackResumption(session, androidAuto, true).get()
+
+        val item = resumed.mediaItems.single()
+        assertEquals(CONCERT_DOWNLOAD_URI, item.localConfiguration?.uri.toString())
+        assertEquals(CONCERT_DOWNLOAD_ID, item.mediaId)
+        assertEquals("Night Two", item.mediaMetadata.title)
+        assertTrue(resolved.isEmpty())
+        assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+        assertEquals(1, captionStops)
+    }
+
+    @Test
+    fun aMembersDownloadStopsResumingAtSignOut() {
+        memberSignedIn.value = true
+        downloaded(memberDownload)
+        lastPlayed.mediaId = "download:15"
+        val resumed = callback().onPlaybackResumption(session, androidAuto, true).get().mediaItems.single()
+        assertEquals(MEMBER_DOWNLOAD_URI, resumed.localConfiguration?.uri.toString())
+
+        memberSignedIn.value = false
+
+        assertFailsWith<ExecutionException> { callback().onPlaybackResumption(session, androidAuto, true).get() }
+    }
+
+    /** A real [MediaBrowser] stands in for the car, as in [aFeedPublishedAfterTheCarSubscribedMakesItReload]. */
+    @Test
+    fun aFinishedDownloadOrASignInReachesTheCarsDownloadsTab() {
+        val library = callback()
+        val libraryPlayer = ExoPlayer.Builder(context).build()
+        val librarySession = MediaLibrarySession.Builder(context, libraryPlayer, library).setId("car-downloads-test").build()
+        val watcher = CoroutineScope(Dispatchers.Unconfined).launch { library.notifyChanges(librarySession) }
+        val changed = mutableListOf<String>()
+        val browserFuture = MediaBrowser.Builder(context, librarySession.token)
+            .setListener(
+                object : MediaBrowser.Listener {
+                    override fun onChildrenChanged(
+                        browser: MediaBrowser,
+                        parentId: String,
+                        itemCount: Int,
+                        params: LibraryParams?,
+                    ) {
+                        changed += parentId
+                    }
+                },
+            )
+            .buildAsync()
+        try {
+            val browser = browserFuture.await()
+            assertEquals(LibraryResult.RESULT_SUCCESS, browser.subscribe(CarMediaIds.ROOT, null).await().resultCode)
+            assertEquals(LibraryResult.RESULT_SUCCESS, browser.subscribe(CarMediaIds.DOWNLOADS, null).await().resultCode)
+            assertEquals(listOf(CarMediaIds.FEED), browser.childIds(CarMediaIds.ROOT))
+            idleMainLooper()
+            changed.clear()
+
+            // A concert finishes downloading: its row appears, and so does the tab.
+            downloaded(concertDownload)
+            downloadIndexChanges.tryEmit(Unit)
+            idleMainLooper()
+
+            assertEquals(listOf(CarMediaIds.DOWNLOADS, CarMediaIds.ROOT), changed)
+            assertEquals(listOf(CarMediaIds.FEED, CarMediaIds.DOWNLOADS), browser.childIds(CarMediaIds.ROOT))
+            assertEquals(listOf(CONCERT_DOWNLOAD_ID), browser.childIds(CarMediaIds.DOWNLOADS))
+
+            // Another download starting leaves the tabs alone.
+            changed.clear()
+            downloaded(concertDownload, unfinished(CONCERT_DOWNLOAD_NUMBER + 1, DownloadStatus.DOWNLOADING))
+            downloadIndexChanges.tryEmit(Unit)
+            idleMainLooper()
+
+            assertEquals(listOf(CarMediaIds.DOWNLOADS), changed)
+
+            // A member signs in on the phone, and has downloaded nothing: the concert's row
+            // goes, and the tab with it.
+            changed.clear()
+            memberSignedIn.value = true
+            idleMainLooper()
+
+            assertEquals(listOf(CarMediaIds.DOWNLOADS, CarMediaIds.ROOT), changed)
+            assertEquals(emptyList(), browser.childIds(CarMediaIds.DOWNLOADS))
+            assertEquals(listOf(CarMediaIds.FEED), browser.childIds(CarMediaIds.ROOT))
+        } finally {
+            watcher.cancel()
+            MediaBrowser.releaseFuture(browserFuture)
+            librarySession.release()
+            libraryPlayer.release()
         }
     }
 
@@ -367,6 +627,33 @@ class CarMediaLibraryTest {
         assertTrue(resolved.isEmpty())
         assertFalse(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
         assertEquals(0, captionStops, "the player screen owns its own captions")
+    }
+
+    @Test
+    fun connectedToACarTheAppsOwnFeedEventPlaysAsTheCarsAudio() {
+        val own = playbackMediaItem(uri = "data:application/x-mpegURL;base64,LADDER", title = "Spring concert", mediaId = "event:7")
+
+        val items = callback(carConnected = true).onAddMediaItems(session, ownApp, mutableListOf(own)).get()
+
+        assertEquals(listOf(7), resolved.map { it.eventNumber })
+        assertEquals("https://streams.example/7.m3u8", items.single().localConfiguration?.uri.toString())
+        assertEquals("event:7", items.single().mediaId)
+        assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+        assertEquals(1, captionStops)
+    }
+
+    @Test
+    fun connectedToACarAnOwnItemWithNothingToResolvePlaysAsItIsWithVideoOff() {
+        val outsideTheFeed = playbackMediaItem(uri = "https://streams.example/own.m3u8", title = "Own", mediaId = null)
+        val goneFromTheFeed = playbackMediaItem(uri = "https://streams.example/99.m3u8", title = "Gone", mediaId = "event:99")
+
+        val items = callback(carConnected = true)
+            .onAddMediaItems(session, ownApp, mutableListOf(outsideTheFeed, goneFromTheFeed))
+            .get()
+
+        assertEquals(listOf(outsideTheFeed, goneFromTheFeed), items, "a failed resolution keeps the screen's item")
+        assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+        assertEquals(1, captionStops)
     }
 
     @Test
@@ -478,8 +765,8 @@ class CarMediaLibraryTest {
         chunklistUri = chunklistUri,
     )
 
-    private fun MediaBrowser.rootChildren(): LibraryResult<ImmutableList<MediaItem>> =
-        getChildren(CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).await()
+    private fun MediaBrowser.children(parentId: String): LibraryResult<ImmutableList<MediaItem>> =
+        getChildren(parentId, 0, Int.MAX_VALUE, null).await()
 
     /** Serves [manifestBody] at [CONCERTS_MANIFEST_URL] and a VOD playlist at [CONCERT_STREAM_URL]. */
     private fun concertsClient(manifestBody: String) = HttpClient(
@@ -490,6 +777,39 @@ class CarMediaLibraryTest {
                 else -> respond("", HttpStatusCode.NotFound)
             }
         },
+    )
+
+    private fun MediaBrowser.childIds(parentId: String): List<String>? = children(parentId).value?.map { it.mediaId }
+
+    /** What Android Auto lists under [parentId], through a library with [catalog]. */
+    private fun carLists(
+        parentId: String,
+        catalog: CarCatalog = CarCatalog(FailingHttpClient, publishedFeed = MutableStateFlow(feed)),
+    ): LibraryResult<ImmutableList<MediaItem>> =
+        callback(catalog).onGetChildren(session, androidAuto, parentId, 0, Int.MAX_VALUE, null).get()
+
+    private fun LibraryResult<ImmutableList<MediaItem>>.ids(): List<String>? = value?.map { it.mediaId }
+
+    /** A cold start: nothing published, so the car's feed is the concerts at [concertsManifestUrl]. */
+    private fun coldStart(concertsManifestUrl: () -> String) =
+        CarCatalog(FailingHttpClient, concertsManifestUrl = concertsManifestUrl, publishedFeed = MutableStateFlow(emptyList()))
+
+    /** What Android Auto gets back when it plays the row [mediaId]. */
+    private fun carPlays(mediaId: String, library: CarLibraryCallback = callback()): MediaItem =
+        library.onAddMediaItems(session, androidAuto, mutableListOf(MediaItem.Builder().setMediaId(mediaId).build()))
+            .get()
+            .single()
+
+    private fun downloaded(vararg states: EventDownloadState) {
+        downloadStates = states.associateBy { it.eventNumber }
+    }
+
+    private fun unfinished(eventNumber: Int, state: DownloadStatus) = EventDownloadState(
+        eventNumber = eventNumber,
+        state = state,
+        percent = 40f,
+        streamUrl = "https://streams.example/live/event${eventNumber}_360p/playlist.m3u8",
+        title = "Unfinished $eventNumber",
     )
 
     /** Runs the main looper, which carries the session and browser messages, until [this] completes. */
@@ -504,6 +824,29 @@ class CarMediaLibraryTest {
         callback().onGetLibraryRoot(this, browser, null).get()
 
     private companion object {
+        const val MEMBER_DOWNLOAD_URI = "https://streams.example/live/event15_360p/playlist.m3u8"
+        const val CONCERT_DOWNLOAD_NUMBER = FeedConfig.CONCERT_EVENT_NUMBER_BASE + 2
+        const val CONCERT_DOWNLOAD_ID = "download:1000002"
+        const val CONCERT_DOWNLOAD_URI = "https://tokens.example/v1/concerts/relay/2/playlist.m3u8"
+
+        /** A member's finished download, at the default 360p rendition. */
+        val memberDownload = EventDownloadState(
+            eventNumber = 15,
+            state = DownloadStatus.COMPLETED,
+            percent = 100f,
+            streamUrl = MEMBER_DOWNLOAD_URI,
+            title = "Autumn recital",
+        )
+
+        /** A public concert's finished download, in the concert range. */
+        val concertDownload = EventDownloadState(
+            eventNumber = CONCERT_DOWNLOAD_NUMBER,
+            state = DownloadStatus.COMPLETED,
+            percent = 100f,
+            streamUrl = CONCERT_DOWNLOAD_URI,
+            title = "Night Two",
+        )
+
         /** Any request reaching the network fails the test's expectations loudly. */
         val FailingHttpClient = HttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) })
 

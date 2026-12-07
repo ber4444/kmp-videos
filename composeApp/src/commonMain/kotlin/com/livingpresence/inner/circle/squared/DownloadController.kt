@@ -88,6 +88,19 @@ internal fun EventInfo.downloadUrl(tier: RenditionTier): String {
 }
 
 /**
+ * The downloads a viewer of [feedSource]'s feed may see: the members' downloads in the
+ * member feed, and the concerts' in the public concerts, never the two mixed.
+ *
+ * Downloads outlive sign-out, so without this a failed public manifest would reveal a
+ * member's downloads as its offline fallback. The gallery and Android Auto's Downloads
+ * folder both list through it, so the car never shows what the phone would not.
+ */
+internal fun Map<Int, EventDownloadState>.visibleIn(feedSource: FeedSource): Map<Int, EventDownloadState> =
+    filterKeys { number ->
+        (number >= FeedConfig.CONCERT_EVENT_NUMBER_BASE) == (feedSource == FeedSource.CONCERTS)
+    }
+
+/**
  * Completed downloads as gallery tiles, for when the feed cannot be loaded.
  *
  * What was downloaded is a specific rendition URL, and for a manifest entry it
