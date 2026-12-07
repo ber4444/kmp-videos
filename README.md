@@ -144,7 +144,9 @@ it is **owned by a `MediaLibraryService`** in `composeApp/src/androidMain`, not 
 a composable, so it survives config changes and enables background audio/PiP. Its
 browse tree is also what Android Auto shows: in a car the app is an audio app that
 lists the feed and plays the ladder's audio-only tier. Android Auto runs no parked
-video apps, so video in the car is not an option there.
+video apps, so video in the car is not an option there. While the phone is
+connected to Android Auto, it plays audio only too, whether a video started before
+or after connecting, and it takes the video back once the car is gone.
 
 ### Explicit API mode
 

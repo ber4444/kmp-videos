@@ -70,7 +70,7 @@ class CarMediaLibraryTest {
         PublishedFeed.clear()
     }
 
-    private fun callback() = CarLibraryCallback(
+    private fun callback(carConnected: Boolean = false) = CarLibraryCallback(
         appPackageName = context.packageName,
         // Nothing here really suspends (fake feed, fake resolver), so every future
         // completes before the call returns.
@@ -86,6 +86,7 @@ class CarMediaLibraryTest {
         },
         lastPlayed = lastPlayed,
         stopCaptions = { captionStops++ },
+        carConnected = { carConnected },
     )
 
     private fun controller(packageName: String, trusted: Boolean) =
@@ -168,6 +169,33 @@ class CarMediaLibraryTest {
         assertTrue(resolved.isEmpty())
         assertFalse(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
         assertEquals(0, captionStops, "the player screen owns its own captions")
+    }
+
+    @Test
+    fun connectedToACarTheAppsOwnFeedEventPlaysAsTheCarsAudio() {
+        val own = playbackMediaItem(uri = "data:application/x-mpegURL;base64,LADDER", title = "Spring concert", mediaId = "event:7")
+
+        val items = callback(carConnected = true).onAddMediaItems(session, ownApp, mutableListOf(own)).get()
+
+        assertEquals(listOf(7), resolved.map { it.eventNumber })
+        assertEquals("https://streams.example/7.m3u8", items.single().localConfiguration?.uri.toString())
+        assertEquals("event:7", items.single().mediaId)
+        assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+        assertEquals(1, captionStops)
+    }
+
+    @Test
+    fun connectedToACarAnOwnItemWithNothingToResolvePlaysAsItIsWithVideoOff() {
+        val outsideTheFeed = playbackMediaItem(uri = "https://streams.example/own.m3u8", title = "Own", mediaId = null)
+        val goneFromTheFeed = playbackMediaItem(uri = "https://streams.example/99.m3u8", title = "Gone", mediaId = "event:99")
+
+        val items = callback(carConnected = true)
+            .onAddMediaItems(session, ownApp, mutableListOf(outsideTheFeed, goneFromTheFeed))
+            .get()
+
+        assertEquals(listOf(outsideTheFeed, goneFromTheFeed), items, "a failed resolution keeps the screen's item")
+        assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+        assertEquals(1, captionStops)
     }
 
     @Test

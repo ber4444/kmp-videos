@@ -277,9 +277,10 @@ internal fun dismissesControlsOnCaptionSelection(captionsNowEnabled: Boolean): B
  * - **Quality.** The ladder already adapts on its own — Media3 ABR capped to the viewport
  *   on Android, hls.js auto-level on web, AVPlayer's own ABR on iOS — so the menu only
  *   ever *overrode* a working automatic choice. Nothing depends on it being reachable:
- *   with no override the player stays on auto, and `BackgroundAudioPolicy` re-enables the
- *   video track by itself when the surface comes back, so the audio-only tier used while
- *   backgrounded cannot strand a viewer. (On iOS the menu's callbacks were empty anyway.)
+ *   with no override the player stays on auto, and `BackgroundAudioPolicy` puts the ladder
+ *   and the video track back by itself when the surface comes back, so the audio-only
+ *   chunklist played while backgrounded cannot strand a viewer. (On iOS the menu's
+ *   callbacks were empty anyway.)
  * - **Stats.** A developer overlay, not something a viewer needs in the control bar.
  * - **The Deepgram/Soniox switcher.** Soniox is the only provider the UI offers, because
  *   it is the only one that can caption in the viewer's language. Deepgram still builds
