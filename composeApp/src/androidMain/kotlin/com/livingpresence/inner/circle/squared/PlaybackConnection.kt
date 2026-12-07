@@ -56,9 +56,23 @@ internal fun rememberPlaybackController(context: Context): MediaController? {
 /** The app's name as the session shows it: the artist line, and the car's browse root. */
 internal const val APP_DISPLAY_NAME: String = "Apollo Videos"
 
-/** Session and browse artwork until events carry thumbnails of their own. */
+/**
+ * Session and browse artwork until events carry thumbnails of their own: a raster image
+ * in `:androidApp`'s `res/drawable-nodpi`.
+ *
+ * It has to be a plain image file in every configuration. Media3 loads it through
+ * `RawResourceDataSource`, which opens the file with `Resources.openRawResourceFd` and
+ * decodes the bytes as a bitmap. Android Auto loads the browse-row icons from the same URI.
+ * `mipmap/ic_launcher`, the URI used before, resolves to the adaptive-icon XML on API 26+.
+ * The APK stores that file compressed, so it can't be opened as a file descriptor, and
+ * the notification and the session got no artwork. `drawable-nodpi` gives one file with
+ * no density variants or scaling.
+ *
+ * Only this string names the resource, so `res/raw/keep.xml` keeps it from the
+ * resource shrinker.
+ */
 internal val APP_ARTWORK_URI: android.net.Uri =
-    android.net.Uri.parse("android.resource://com.livingpresence.inner.circle.squared/mipmap/ic_launcher")
+    android.net.Uri.parse("android.resource://com.livingpresence.inner.circle.squared/drawable/app_artwork")
 
 /**
  * Builds the [MediaItem] the player screen hands to the service-owned player, for the

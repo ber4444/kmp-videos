@@ -84,9 +84,11 @@ android {
         release {
             isMinifyEnabled = true
             // Drops resources no code path reaches — `ypf.png` (492 KB) is
-            // packaged today and referenced from nowhere. Safe here because no
-            // resource is looked up by name (no Resources.getIdentifier call in
-            // the app), so R8's static reference graph is the whole picture.
+            // packaged today and referenced from nowhere. R8's static reference
+            // graph is the whole picture except for resources named only inside
+            // an `android.resource://` URI string, which Media3 and Android Auto
+            // look up by name at run time. Those go in `res/raw/keep.xml`
+            // (today, the session artwork), or the shrinker removes them.
             isShrinkResources = true
             signingConfig = signingConfigs.findByName("upload") ?: signingConfigs.getByName("debug")
             proguardFiles(
