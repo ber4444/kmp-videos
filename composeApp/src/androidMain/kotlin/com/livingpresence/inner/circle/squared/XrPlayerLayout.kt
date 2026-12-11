@@ -3,21 +3,24 @@ package com.livingpresence.inner.circle.squared
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.xr.compose.platform.LocalSession
 import androidx.xr.compose.platform.LocalSpatialCapabilities
 import androidx.xr.compose.spatial.Orbiter
+import androidx.xr.compose.spatial.OrbiterDefaults
 import androidx.xr.compose.spatial.OrbiterPosition
 import androidx.xr.compose.spatial.Subspace
 import androidx.xr.compose.subspace.SpatialPanel
@@ -44,6 +47,12 @@ internal val SpatialVideoPanelWidth: Dp = 1280.dp
  */
 internal val SpatialVideoPanelMaxHeight: Dp = 800.dp
 
+/**
+ * Narrowest the video panel opens at when it makes room for the caption panel. It
+ * only matters where Android XR recommends a very narrow content box.
+ */
+internal val SpatialVideoPanelMinWidth: Dp = 480.dp
+
 /** The caption panel sits beside the video at this width, as a rolling transcript. */
 internal val SpatialCaptionPanelWidth: Dp = 420.dp
 
@@ -55,24 +64,46 @@ private val SpatialControlsGap = 24.dp
 
 /**
  * The flat overlay keeps three rows so the captions never cover much of the video.
- * The spatial caption panel covers nothing, so it shows a longer transcript.
+ * The spatial caption panel covers nothing, so it shows a longer transcript. 30 cues
+ * is all CaptionAccumulator keeps, so asking for more would change nothing.
  */
-internal const val SPATIAL_CAPTION_MAX_CUES: Int = 40
+internal const val SPATIAL_CAPTION_MAX_CUES: Int = 30
 internal const val SPATIAL_CAPTION_MAX_ROWS: Int = 14
 
 /**
  * The size the video panel opens at for a video of [aspectRatio] (width / height):
- * [SpatialVideoPanelWidth] wide, unless that would make it taller than
- * [SpatialVideoPanelMaxHeight]. A ratio that isn't a positive number (no video
- * size reported yet) falls back to 16:9, the shape of the app's streams.
+ * [SpatialVideoPanelWidth] wide, or [maxWidth] if that is narrower, unless that
+ * would make it taller than [SpatialVideoPanelMaxHeight]. [maxWidth] is held to
+ * [SpatialVideoPanelMinWidth] at least. A ratio that isn't a positive number (no
+ * video size reported yet) falls back to 16:9, the shape of the app's streams.
  */
-internal fun spatialVideoPanelSize(aspectRatio: Float): Pair<Dp, Dp> {
+internal fun spatialVideoPanelSize(
+    aspectRatio: Float,
+    maxWidth: Dp = SpatialVideoPanelWidth,
+): Pair<Dp, Dp> {
     val ratio = if (aspectRatio.isFinite() && aspectRatio > 0f) aspectRatio else 16f / 9f
-    val heightAtFullWidth = SpatialVideoPanelWidth / ratio
+    val width = minOf(SpatialVideoPanelWidth, maxOf(maxWidth, SpatialVideoPanelMinWidth))
+    val heightAtFullWidth = width / ratio
     return if (heightAtFullWidth <= SpatialVideoPanelMaxHeight) {
-        SpatialVideoPanelWidth to heightAtFullWidth
+        width to heightAtFullWidth
     } else {
         SpatialVideoPanelMaxHeight * ratio to SpatialVideoPanelMaxHeight
+    }
+}
+
+/**
+ * Width of the content box Android XR recommends for Full Space, sized to the
+ * viewer's primary field of view; null without an XR session. A Subspace holds its
+ * content to this box, so a row of panels wider than it squeezes the last panel.
+ */
+@Composable
+private fun recommendedContentWidth(): Dp? {
+    val session = LocalSession.current ?: return null
+    val density = LocalDensity.current
+    return remember(session, density) {
+        val box = session.scene.activitySpace.recommendedContentBoxInFullSpace
+        val widthPx = session.scene.virtualPixelDensity.convertMetersToPixels(box.max.x - box.min.x)
+        with(density) { widthPx.toDp() }
     }
 }
 
@@ -92,7 +123,16 @@ internal fun SpatialPlayerLayout(
     controls: @Composable () -> Unit,
     captions: (@Composable () -> Unit)?,
 ) {
-    val (panelWidth, panelHeight) = spatialVideoPanelSize(videoAspectRatio)
+    // With captions on, the video panel narrows so that it and the caption panel
+    // both fit in the recommended box. Otherwise the caption panel got only what the
+    // video left: 104 dp of the emulator's 1384 dp box.
+    val contentWidth = recommendedContentWidth()
+    val maxVideoWidth = if (captions != null && contentWidth != null) {
+        contentWidth - SpatialCaptionPanelWidth
+    } else {
+        SpatialVideoPanelWidth
+    }
+    val (panelWidth, panelHeight) = spatialVideoPanelSize(videoAspectRatio, maxVideoWidth)
     Subspace {
         SpatialRow {
             SpatialPanel(
@@ -108,12 +148,20 @@ internal fun SpatialPlayerLayout(
                 Orbiter(
                     position = OrbiterPosition.BottomCenter(
                         verticalEdgeAlignment = OrbiterPosition.EdgeAlignment.Outside,
-                        offset = DpVolumeOffset(y = SpatialControlsGap),
+                        // Spatial y points up, so the gap below the panel is negative. z
+                        // restores the default elevation, which any offset replaces.
+                        offset = DpVolumeOffset(
+                            y = -SpatialControlsGap,
+                            z = OrbiterDefaults.Elevation,
+                        ),
                     ),
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(panelWidth)
+                            // The Orbiter measures its content against the panel's current
+                            // size, so this follows the panel as the viewer resizes it. A
+                            // fixed width stayed at the opening width when the panel grew.
+                            .fillMaxWidth()
                             .height(SpatialControlsHeight)
                             .clip(RoundedCornerShape(24.dp))
                             .background(Color.Black.copy(alpha = 0.7f)),

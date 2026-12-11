@@ -220,7 +220,10 @@ declaration needs a visibility modifier, or the build fails.
   `SpatialPanel`, `PlayerControlsOverlay` in an `Orbiter`, captions in a side
   panel. The controls are one `controlsOverlay` lambda shared by both layouts, so
   a change to them reaches both. `XrSpaceToggle` draws nothing without an XR
-  session. Check XR changes in the Android XR emulator; CI only compiles them.
+  session. Spatial offsets are y-up: a gap *below* a panel is a negative `y`.
+  A `Subspace` holds its content to the recommended content box, so panels side
+  by side must fit it together, or the last one is squeezed.
+  Check XR changes in the Android XR emulator; CI only compiles them.
 - Captions run on Soniox only. Deepgram code still compiles, but nothing renders
   `CaptionProviderButton`. Re-enabling it would also mean updating
   `docs/privacy/`, which names Soniox alone.

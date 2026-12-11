@@ -59,6 +59,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.unit.dp
@@ -537,6 +538,21 @@ private fun ExoPlayerScreen(
                     if (!state.firstFrameRendered && playbackError == null) {
                         CircularProgressIndicator(color = Color.White)
                     }
+                    // The scrub preview sits on the video's bottom edge, just above the
+                    // slider in the Orbiter. The Orbiter spans the panel's width from its
+                    // left edge, so the thumb's x in the Orbiter is also its x here.
+                    if (isScrubbing && state.duration > 0L) {
+                        Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                            ScrubPreviewBubble(
+                                bitmap = scrubBitmap,
+                                positionLabel = formatPlaybackTime(scrubTargetPositionMs),
+                                thumbCenterRootX = thumbCenterRootX,
+                                boxRootX = controlsBoxRootX,
+                                boxWidthPx = controlsBoxWidthPx,
+                                bottomPadding = 16.dp,
+                            )
+                        }
+                    }
                     if (playbackError != null) {
                         PlayerErrorOverlay(
                             error = playbackError,
@@ -546,7 +562,16 @@ private fun ExoPlayerScreen(
                     }
                 }
             },
-            controls = { controlsOverlay(Modifier.fillMaxSize()) },
+            controls = {
+                controlsOverlay(
+                    Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { coords ->
+                            controlsBoxRootX = coords.positionInRoot().x
+                            controlsBoxWidthPx = coords.size.width.toFloat()
+                        },
+                )
+            },
             // Off means no panel at all, rather than an empty one floating beside the video.
             captions = if (captionController.enabled) {
                 {
@@ -725,6 +750,8 @@ private fun ExoPlayerScreen(
  * @param thumbCenterRootX The slider thumb's center x in root-window pixels.
  * @param boxRootX The bottom-controls box's root x in pixels.
  * @param boxWidthPx The bottom-controls box's width in pixels (for clamping).
+ * @param bottomPadding Lift off the bottom edge: clears the seekbar in the flat
+ *   overlay; in Android XR the bubble sits on the video panel, above the Orbiter.
  */
 @Composable
 private fun ScrubPreviewBubble(
@@ -733,6 +760,7 @@ private fun ScrubPreviewBubble(
     thumbCenterRootX: Float,
     boxRootX: Float,
     boxWidthPx: Float,
+    bottomPadding: Dp = 72.dp,
 ) {
     val density = LocalDensity.current
     val bubbleWidthPx = with(density) { ScrubPreviewWidth.toPx() }
@@ -746,7 +774,7 @@ private fun ScrubPreviewBubble(
         modifier = Modifier
             .fillMaxWidth()
             .offset { IntOffset(x = xPx, y = 0) }
-            .padding(bottom = 72.dp),
+            .padding(bottom = bottomPadding),
     ) {
         Column(
             modifier = Modifier
