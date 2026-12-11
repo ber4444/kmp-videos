@@ -7,6 +7,8 @@ recorded HLS event streams, built on **Media3/ExoPlayer** (Android) and
 Live on [Google Play](https://play.google.com/store/apps/details?id=com.livingpresence.inner.circle.squared)
 and [Apple TestFlight](https://testflight.apple.com/join/YBHu9W7V)
 
+Read about it: [Live, translated captions on mobile video](https://medium.com/proandroiddev/live-translated-captions-on-mobile-video-73adcc6e0111) (ProAndroidDev)
+
 ## Features
 
 - **Public concerts or Discord sign-in.** The photo landing screen offers
