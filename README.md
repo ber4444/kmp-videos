@@ -7,6 +7,8 @@ recorded HLS event streams, built on **Media3/ExoPlayer** (Android) and
 Live on [Google Play](https://play.google.com/store/apps/details?id=com.livingpresence.inner.circle.squared)
 and [Apple TestFlight](https://testflight.apple.com/join/YBHu9W7V)
 
+Read about it: [Live, translated captions on mobile video](https://medium.com/proandroiddev/live-translated-captions-on-mobile-video-73adcc6e0111) (ProAndroidDev)
+
 ## Features
 
 - **Public concerts or Discord sign-in.** The photo landing screen offers
@@ -52,6 +54,12 @@ and [Apple TestFlight](https://testflight.apple.com/join/YBHu9W7V)
   (so the status-bar icons stay legible over the edge-to-edge feed), a fit/fill/zoom
   resize matrix for both horizontal and vertical (9:16) video, rotate-to-fullscreen,
   auto-hiding controls, buffering/error UX, and a stats overlay + quality menu.
+- **Android XR spatial mode.** On an Android XR headset the player opens in
+  Home Space as an ordinary window, and a *Full Space* button in its top bar
+  moves it into Full Space. There the video plays in a movable, resizable
+  `SpatialPanel`, the player controls sit in an `Orbiter` anchored under it, and
+  live captions, while on, scroll in a transcript panel of their own beside the
+  video. See [Android XR](#android-xr).
 - **Background & Picture-in-Picture.** Playback is owned by a `MediaSession`
   service (surviving config changes), with PiP aspect-clamped for vertical video
   and background audio constrained to the low-bitrate audio-only tier.
@@ -171,6 +179,58 @@ A new declaration in `:composeApp` should be `internal` unless one of those host
 calls it. Keep an `expect` and its `actual`s at the same visibility, and make test
 fakes `internal` too — a public fake that implements an internal interface fails
 to compile (`EXPOSED_PARAMETER_TYPE`).
+
+## Android XR
+
+The player has a spatial layout for Android XR, built with Jetpack Compose for XR
+(`androidx.xr.compose`). It lives in
+`composeApp/src/androidMain/.../XrPlayerLayout.kt`, and
+`Platform.android.kt` switches to it only while
+`LocalSpatialCapabilities.current.isSpatialUiEnabled` is true, which happens
+only in Full Space on an XR device. Phones, tablets, Android Auto and XR's Home
+Space all keep the flat layout, unchanged.
+
+In Full Space:
+
+- **Video** plays in a `SpatialPanel` that opens at 1280 dp wide with the
+  video's aspect ratio (a portrait video opens narrower, capped at 800 dp tall).
+  The viewer can move and resize it; the picture letterboxes inside it rather
+  than stretching.
+- **Controls** are the same `PlayerControlsOverlay` the flat player uses, in an
+  `Orbiter` anchored under the video panel and as wide as it. Nothing covers the
+  picture, so they stay up instead of auto-hiding. The scrub preview draws on
+  the video panel itself, just above the slider's thumb.
+- **Live captions** get a `SpatialPanel` of their own beside the video while
+  captions are on, showing a longer rolling transcript than the three-line
+  overlay. Turning captions off removes the panel. The two panels have to fit
+  the content box Android XR recommends for the viewer's field of view
+  (`recommendedContentBoxInFullSpace`), so with captions on the video panel
+  opens narrower: 964 dp in the emulator, whose box is 1384 dp wide. Otherwise
+  the caption panel got only what the video left of the box.
+- **Home Space / Full Space** switches with a button in the controls' top bar,
+  through the XR session's `scene.requestFullSpace()` and `requestHomeSpace()`.
+  The button only appears where an XR session exists.
+
+Playback itself doesn't change: the same `PlaybackService` owns the player, and
+captions, downloads and background audio behave as on a phone.
+
+The XR libraries cost every install, not just headsets: Jetpack SceneCore and
+the XR runtime ship about 7.8 MB of native code per ABI (stored uncompressed),
+and they bring the ARCore SDK's install activity and a package query for
+`com.google.ar.core` into the merged manifest. All of their manifest entries are
+`required="false"`, they add no permissions, and no XR session is created on a
+device without the `android.software.xr.api.spatial` feature.
+
+To try it, create an Android XR headset device in Android Studio's Device
+Manager (Android Emulator 35.6.7 or later), or from the command line:
+
+```bash
+sdkmanager "system-images;android-34;google-xr;arm64-v8a"
+avdmanager create avd -n XR_Headset -k "system-images;android-34;google-xr;arm64-v8a" -d xr_headset_device
+```
+
+Then install a build, open a video and press *Full Space*. A Play release would
+also need the Android XR form factor opted in on the Play Console.
 
 ## Possible future work
 

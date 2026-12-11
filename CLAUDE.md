@@ -214,6 +214,16 @@ declaration needs a visibility modifier, or the build fails.
   stream when a car starts an item or the phone connects, and the Android player
   passes `active = false` to `rememberCaptionController` while its activity is
   stopped or the phone is connected to Android Auto.
+- **Android XR has its own player layout, in Full Space only.**
+  `ExoPlayerScreen` hands off to `SpatialPlayerLayout` (`XrPlayerLayout.kt`) while
+  `LocalSpatialCapabilities.current.isSpatialUiEnabled` is true: video in a
+  `SpatialPanel`, `PlayerControlsOverlay` in an `Orbiter`, captions in a side
+  panel. The controls are one `controlsOverlay` lambda shared by both layouts, so
+  a change to them reaches both. `XrSpaceToggle` draws nothing without an XR
+  session. Spatial offsets are y-up: a gap *below* a panel is a negative `y`.
+  A `Subspace` holds its content to the recommended content box, so panels side
+  by side must fit it together, or the last one is squeezed.
+  Check XR changes in the Android XR emulator; CI only compiles them.
 - Captions run on Soniox only. Deepgram code still compiles, but nothing renders
   `CaptionProviderButton`. Re-enabling it would also mean updating
   `docs/privacy/`, which names Soniox alone.

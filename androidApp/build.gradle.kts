@@ -198,5 +198,10 @@ dependencies {
     implementation(libs.compose.runtime)
     implementation(libs.compose.foundation)
     implementation("androidx.core:core-ktx:1.19.1")
+    // Jetpack XR (in :composeApp) calls into the XR system extensions, which only an
+    // Android XR device provides at run time. R8 needs their classes to shrink the
+    // release build; Google's XR setup guide says compileOnly, because bundling them
+    // with implementation breaks the app on the headset.
+    compileOnly("com.android.extensions.xr:extensions-xr:1.4.0")
     debugImplementation(libs.compose.ui.tooling)
 }

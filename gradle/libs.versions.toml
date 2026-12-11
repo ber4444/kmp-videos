@@ -23,6 +23,11 @@ binary-compatibility-validator = "0.18.2"
 kotlincrypto-hash = "0.8.0"
 logback = "1.6.8"
 robolectric = "4.18.1"
+# Jetpack Compose for XR. 1.0.0-rc01's AAR asks for compileSdk 36 and AGP 8.9.1 or
+# newer, and its minSdk is 24, the same as ours. It only creates an XR session where
+# the device has the android.software.xr.api.spatial feature; everywhere else it
+# reports no spatial UI and its native libraries (~7.8 MB per ABI) just ship unused.
+xr-compose = "1.0.0-rc01"
 
 [libraries]
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
@@ -79,6 +84,9 @@ media3-ui-compose = { module = "androidx.media3:media3-ui-compose", version.ref 
 media3-test-utils-robolectric = { module = "androidx.media3:media3-test-utils-robolectric", version.ref = "media3" }
 media3-ui-compose-material3 = { module = "androidx.media3:media3-ui-compose-material3", version.ref = "media3" }
 
+# Android XR mode of the player (SpatialPanel, Orbiter). Brings SceneCore and the
+# XR runtime with it.
+androidx-xr-compose = { module = "androidx.xr.compose:compose", version.ref = "xr-compose" }
 
 [plugins]
 androidApplication = { id = "com.android.application", version.ref = "agp" }
