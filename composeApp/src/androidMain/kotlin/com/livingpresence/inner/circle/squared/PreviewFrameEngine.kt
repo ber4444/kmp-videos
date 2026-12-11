@@ -61,7 +61,6 @@ import java.io.File
  */
 internal class PreviewFrameEngine(
     private val context: Context,
-    private val config: MediaKitConfig = MediaKitConfig.Default,
 ) {
     private val bitmapCache: LruCache<Int, Bitmap> = object : LruCache<Int, Bitmap>(CACHE_BYTES) {
         override fun sizeOf(key: Int, value: Bitmap): Int = value.byteCount
@@ -142,26 +141,27 @@ internal class PreviewFrameEngine(
      * no frame and a grey placeholder where the poster should be. Falling back to
      * the URL itself means the worst case is a full-size grab, not none.
      */
-    private fun frameCandidates(streamUrl: String): List<String> {
-        val eventNumber = MediaKitConfig.eventNumberIn(streamUrl) ?: return listOf(streamUrl)
-        val streamConfig = MediaKitConfig.forStreamUrl(streamUrl) ?: return listOf(streamUrl)
-        return listOf(RenditionTier.P160, RenditionTier.P360, RenditionTier.P720)
-            .map { tier -> streamConfig.renditionUrl(eventNumber, tier) }
-    }
+    private fun frameCandidates(streamUrl: String): List<String> =
+        listOf(RenditionTier.P160, RenditionTier.P360, RenditionTier.P720)
+            .mapNotNull { tier -> siblingRenditionUrl(streamUrl, tier) }
+            .ifEmpty { listOf(streamUrl) }
 
     /** Cached scrub-preview frame for [eventNumber] at [positionMs], or null. */
     fun cachedScrubBitmap(eventNumber: Int, positionMs: Long): Bitmap? =
         scrubCache.get(scrubCacheKey(eventNumber, positionMs))
 
     /**
-     * Extract a scrub-preview frame at [positionMs] on the `_160p` rendition
-     * (falling back to `_360p` then base). The position is snapped to the nearest
-     * ~2 s keyframe (`SeekParameters.CLOSEST_SYNC`) and the cache key is bucketed
-     * to match, so repeated scrubs over the same span reuse one frame (plan.md
-     * Scrutiny #1 + FU-1). Cost per unique stop ≈ 65 KB.
+     * Extract a scrub-preview frame at [positionMs] on the `_160p` sibling of
+     * [streamUrl], the playlist the player is playing. The position is snapped to
+     * the nearest ~2 s keyframe (`SeekParameters.CLOSEST_SYNC`) and the cache key
+     * is bucketed to match, so repeated scrubs over the same span reuse one frame
+     * (plan.md Scrutiny #1 + FU-1). Cost per unique stop ≈ 65 KB.
+     *
+     * [eventNumber] keys the cache; [streamUrl] says where the frames come from.
      */
     suspend fun requestScrubFrame(
         eventNumber: Int,
+        streamUrl: String,
         positionMs: Long,
         width: Int,
         height: Int,
@@ -172,9 +172,11 @@ internal class PreviewFrameEngine(
         // Only `_160p` here, unlike the poster path's fallback chain: a scrub is
         // interactive, and trying three renditions in series would spend longer
         // failing than the user spends on the whole drag. If `_160p` is missing
-        // the bubble falls back to its time-only form.
+        // the bubble falls back to its time-only form, and so it does when
+        // [streamUrl] names no host to find `_160p` on.
+        val url = siblingRenditionUrl(streamUrl, RenditionTier.P160) ?: return null
         val frame = captureScrubFrame(
-            url = config.renditionUrl(eventNumber, RenditionTier.P160),
+            url = url,
             width = width,
             height = height,
             positionMs = bucketPosition(positionMs),
@@ -485,6 +487,28 @@ internal class PreviewFrameEngine(
         private const val EVENT_SHIFT = 40
         private const val POSITION_MASK = (1L shl EVENT_SHIFT) - 1L
     }
+}
+
+/**
+ * [streamUrl]'s sibling playlist at [tier], or null when [streamUrl] is not a
+ * numbered event or names no host to find the sibling on.
+ *
+ * Everything before `/live/event` in [streamUrl] is kept, so a stream played
+ * through the token service's relay keeps its relay path, and one played from
+ * the stream host directly keeps that host. This is how the ABR ladder finds its
+ * siblings too (`MediaKitConfig.forStreamUrl`).
+ *
+ * [MediaKitConfig.Default] is the wrong source, and was the scrub preview's.
+ * It holds the host the feed policy last issued, which is none at all for a
+ * concert or a review account, and none yet when the engine is created as the
+ * app starts. The preview engine captured it then, so on every account it asked
+ * ExoPlayer for `/live/event13_160p/playlist.m3u8?DVR`, a path with no scheme or
+ * host. That failed with a `FileNotFoundException`, and the scrub bubble only
+ * ever showed the time.
+ */
+internal fun siblingRenditionUrl(streamUrl: String, tier: RenditionTier): String? {
+    val eventNumber = MediaKitConfig.eventNumberIn(streamUrl) ?: return null
+    return MediaKitConfig.forStreamUrl(streamUrl)?.renditionUrl(eventNumber, tier)
 }
 
 /**

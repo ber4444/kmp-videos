@@ -369,6 +369,7 @@ private fun ExoPlayerScreen(
         val requestedPosition = scrubBucketMs
         val frame = engine?.requestScrubFrame(
             eventNumber = eventNumber,
+            streamUrl = url,
             positionMs = requestedPosition,
             width = with(density) { ScrubPreviewWidth.roundToPx() },
             height = with(density) { ScrubPreviewHeight.roundToPx() },
