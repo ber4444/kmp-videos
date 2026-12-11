@@ -235,7 +235,9 @@ internal actual fun PlatformPlayerScreen(
         
         // Quantize to nearest 2s for better cache hits
         val requestedPosition = (scrubTargetPositionMs / 2000L) * 2000L
-        val frame = engine.getFrame(eventNumber, requestedPosition)
+        // The played URL, not the configured default: a concert or review
+        // account is issued no host, so only this URL says where `_160p` lives.
+        val frame = engine.getFrame(eventNumber, requestedPosition, url)
         if (isScrubbing && scrubTargetPositionMs == (durationMs * scrubFraction).roundToLong().coerceIn(0L, durationMs)) {
             previewBitmap = frame
         }

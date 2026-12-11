@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import com.livingpresence.mediakit.MediaKitConfig
+import com.livingpresence.mediakit.RenditionTier
 import io.ktor.client.HttpClient
 
 internal expect fun createHttpClient(): HttpClient
@@ -68,6 +69,29 @@ internal fun getUrl(eventNumber: Int): String =
  * exactly one place.
  */
 internal fun parseEventNumber(url: String): Int? = MediaKitConfig.eventNumberIn(url)
+
+/**
+ * [streamUrl]'s sibling playlist at [tier], or null when [streamUrl] is not a
+ * numbered event or names no host to find the sibling on.
+ *
+ * Everything before `/live/event` in [streamUrl] is kept, so a stream played
+ * through the token service's relay keeps its relay path, and one played from
+ * the stream host directly keeps that host. This is how the ABR ladder finds its
+ * siblings too (`MediaKitConfig.forStreamUrl`).
+ *
+ * [MediaKitConfig.Default] is the wrong source, and it was the scrub preview's
+ * on both mobile platforms. It holds the host the feed policy last issued, which
+ * is none at all for a concert or a review account. Android's engine captured it
+ * as the app started, before any host was issued, so on every account it asked
+ * ExoPlayer for `/live/event13_160p/playlist.m3u8?DVR`, a path with no scheme or
+ * host, and the scrub bubble only ever showed the time. iOS read it fresh at each
+ * scrub, which served members and left concerts and review accounts with the
+ * same bare path and no frame.
+ */
+internal fun siblingRenditionUrl(streamUrl: String, tier: RenditionTier): String? {
+    val eventNumber = MediaKitConfig.eventNumberIn(streamUrl) ?: return null
+    return MediaKitConfig.forStreamUrl(streamUrl)?.renditionUrl(eventNumber, tier)
+}
 
 /**
  * Background for the landing screen — the `background_image` photo, cropped to

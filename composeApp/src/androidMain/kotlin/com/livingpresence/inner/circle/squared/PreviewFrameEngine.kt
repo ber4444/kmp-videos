@@ -25,7 +25,6 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import com.livingpresence.mediakit.ExtraVideoCatalog
-import com.livingpresence.mediakit.MediaKitConfig
 import com.livingpresence.mediakit.RenditionTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -487,28 +486,6 @@ internal class PreviewFrameEngine(
         private const val EVENT_SHIFT = 40
         private const val POSITION_MASK = (1L shl EVENT_SHIFT) - 1L
     }
-}
-
-/**
- * [streamUrl]'s sibling playlist at [tier], or null when [streamUrl] is not a
- * numbered event or names no host to find the sibling on.
- *
- * Everything before `/live/event` in [streamUrl] is kept, so a stream played
- * through the token service's relay keeps its relay path, and one played from
- * the stream host directly keeps that host. This is how the ABR ladder finds its
- * siblings too (`MediaKitConfig.forStreamUrl`).
- *
- * [MediaKitConfig.Default] is the wrong source, and was the scrub preview's.
- * It holds the host the feed policy last issued, which is none at all for a
- * concert or a review account, and none yet when the engine is created as the
- * app starts. The preview engine captured it then, so on every account it asked
- * ExoPlayer for `/live/event13_160p/playlist.m3u8?DVR`, a path with no scheme or
- * host. That failed with a `FileNotFoundException`, and the scrub bubble only
- * ever showed the time.
- */
-internal fun siblingRenditionUrl(streamUrl: String, tier: RenditionTier): String? {
-    val eventNumber = MediaKitConfig.eventNumberIn(streamUrl) ?: return null
-    return MediaKitConfig.forStreamUrl(streamUrl)?.renditionUrl(eventNumber, tier)
 }
 
 /**

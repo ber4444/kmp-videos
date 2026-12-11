@@ -3,7 +3,6 @@ package com.livingpresence.inner.circle.squared
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import cnames.supported.AVPlayerBridge
-import com.livingpresence.mediakit.MediaKitConfig
 import com.livingpresence.mediakit.RenditionTier
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
@@ -51,12 +50,19 @@ internal class PreviewFrameEngine {
         dir
     }
 
+    /**
+     * A frame of [streamUrl] at [timeMs], from its cheapest sibling rendition.
+     *
+     * [streamUrl] has no default on purpose. It used to default to
+     * `MediaKitConfig.Default.eventUrl(eventNumber)`, and the scrub preview took
+     * that default: for a concert or a review account, which are issued no host,
+     * it was a bare `/live/eventN/playlist.m3u8?DVR` path and no frame ever
+     * appeared. [eventNumber] only keys the disk cache.
+     */
     suspend fun getFrame(
         eventNumber: Int,
         timeMs: Long,
-        streamUrl: String = MediaKitConfig.Default.eventUrl(eventNumber),
-        // NB: callers that have a URL should pass it — the default cannot serve an
-        // account that was issued no host. See frameCandidates.
+        streamUrl: String,
     ): ImageBitmap? = withContext(Dispatchers.IO) {
         val fileUrl = cacheDir.URLByAppendingPathComponent("${eventNumber}_${timeMs}.jpg")!!
 
@@ -76,18 +82,17 @@ internal class PreviewFrameEngine {
     /**
      * Mirrors Android: try the cheapest rendition but do not require it.
      *
-     * Sized against the host of [streamUrl] rather than the configured default.
-     * The default is empty for an account issued no host — every review account —
-     * and the candidates were then hostless, unresolvable, and silently produced
-     * no frame at all: a grey placeholder where the poster should be. Falling back
-     * to the URL itself means the worst case is a full-size frame grab, not none.
+     * Sized against the host of [streamUrl] rather than the configured default
+     * ([siblingRenditionUrl]). The default is empty for an account issued no
+     * host — every review account — and the candidates were then hostless,
+     * unresolvable, and silently produced no frame at all: a grey placeholder
+     * where the poster should be. Falling back to the URL itself means the worst
+     * case is a full-size frame grab, not none.
      */
-    private fun frameCandidates(streamUrl: String): List<String> {
-        val eventNumber = MediaKitConfig.eventNumberIn(streamUrl) ?: return listOf(streamUrl)
-        val config = MediaKitConfig.forStreamUrl(streamUrl) ?: return listOf(streamUrl)
-        return listOf(RenditionTier.P160, RenditionTier.P360, RenditionTier.P720)
-            .map { config.renditionUrl(eventNumber, it) }
-    }
+    private fun frameCandidates(streamUrl: String): List<String> =
+        listOf(RenditionTier.P160, RenditionTier.P360, RenditionTier.P720)
+            .mapNotNull { tier -> siblingRenditionUrl(streamUrl, tier) }
+            .ifEmpty { listOf(streamUrl) }
 
     private suspend fun captureFrame(url: String, timeMs: Long): UIImage? =
         suspendCancellableCoroutine { continuation ->
