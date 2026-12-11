@@ -243,6 +243,7 @@ kotlin {
             implementation(libs.androidx.work.runtime.ktx)
             implementation(libs.androidx.car.app)
             implementation(libs.splash.screen.support)
+            implementation(libs.androidx.xr.compose)
         }
         wasmJsMain.dependencies {
             implementation(libs.ktor.client.js)

@@ -1,0 +1,161 @@
+package com.livingpresence.inner.circle.squared
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.xr.compose.platform.LocalSession
+import androidx.xr.compose.platform.LocalSpatialCapabilities
+import androidx.xr.compose.spatial.Orbiter
+import androidx.xr.compose.spatial.OrbiterPosition
+import androidx.xr.compose.spatial.Subspace
+import androidx.xr.compose.subspace.SpatialPanel
+import androidx.xr.compose.subspace.SpatialRow
+import androidx.xr.compose.subspace.layout.SubspaceModifier
+import androidx.xr.compose.subspace.layout.height
+import androidx.xr.compose.subspace.layout.movable
+import androidx.xr.compose.subspace.layout.resizable
+import androidx.xr.compose.subspace.layout.width
+import androidx.xr.compose.unit.DpVolumeOffset
+import androidx.xr.scenecore.scene
+
+// Android XR layout for the player. Everything here is drawn only in Full Space,
+// where LocalSpatialCapabilities reports spatial UI. On every other device the
+// player screen keeps its flat layout, and XrSpaceToggle draws nothing.
+
+/** The video panel's width as it opens. Its height follows the video's aspect ratio. */
+internal val SpatialVideoPanelWidth: Dp = 1280.dp
+
+/**
+ * Tallest the video panel opens at. A 9:16 phone video at the full width would be
+ * 2276 dp tall, far past what fits in view; capping the height and narrowing the
+ * panel keeps the whole frame in front of the viewer.
+ */
+internal val SpatialVideoPanelMaxHeight: Dp = 800.dp
+
+/** The caption panel sits beside the video at this width, as a rolling transcript. */
+internal val SpatialCaptionPanelWidth: Dp = 420.dp
+
+/** Height of the Orbiter that carries the player controls under the video panel. */
+private val SpatialControlsHeight = 168.dp
+
+/** Gap between the bottom edge of the video panel and the controls Orbiter. */
+private val SpatialControlsGap = 24.dp
+
+/**
+ * The flat overlay keeps three rows so the captions never cover much of the video.
+ * The spatial caption panel covers nothing, so it shows a longer transcript.
+ */
+internal const val SPATIAL_CAPTION_MAX_CUES: Int = 40
+internal const val SPATIAL_CAPTION_MAX_ROWS: Int = 14
+
+/**
+ * The size the video panel opens at for a video of [aspectRatio] (width / height):
+ * [SpatialVideoPanelWidth] wide, unless that would make it taller than
+ * [SpatialVideoPanelMaxHeight]. A ratio that isn't a positive number (no video
+ * size reported yet) falls back to 16:9, the shape of the app's streams.
+ */
+internal fun spatialVideoPanelSize(aspectRatio: Float): Pair<Dp, Dp> {
+    val ratio = if (aspectRatio.isFinite() && aspectRatio > 0f) aspectRatio else 16f / 9f
+    val heightAtFullWidth = SpatialVideoPanelWidth / ratio
+    return if (heightAtFullWidth <= SpatialVideoPanelMaxHeight) {
+        SpatialVideoPanelWidth to heightAtFullWidth
+    } else {
+        SpatialVideoPanelMaxHeight * ratio to SpatialVideoPanelMaxHeight
+    }
+}
+
+/**
+ * The player in Android XR's Full Space: [video] in a movable, resizable
+ * SpatialPanel, [controls] in an Orbiter anchored under that panel, and, while
+ * captions are on, [captions] in a panel of their own beside the video.
+ *
+ * Unlike the flat layout, nothing is drawn over the picture, so the controls stay
+ * up instead of hiding after a few seconds, and the captions don't make way for
+ * them.
+ */
+@Composable
+internal fun SpatialPlayerLayout(
+    videoAspectRatio: Float,
+    video: @Composable () -> Unit,
+    controls: @Composable () -> Unit,
+    captions: (@Composable () -> Unit)?,
+) {
+    val (panelWidth, panelHeight) = spatialVideoPanelSize(videoAspectRatio)
+    Subspace {
+        SpatialRow {
+            SpatialPanel(
+                modifier = SubspaceModifier
+                    .width(panelWidth)
+                    .height(panelHeight)
+                    .movable()
+                    .resizable(),
+            ) {
+                video()
+                // Declared inside the panel's content, so it anchors to this panel
+                // and moves with it.
+                Orbiter(
+                    position = OrbiterPosition.BottomCenter(
+                        verticalEdgeAlignment = OrbiterPosition.EdgeAlignment.Outside,
+                        offset = DpVolumeOffset(y = SpatialControlsGap),
+                    ),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(panelWidth)
+                            .height(SpatialControlsHeight)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color.Black.copy(alpha = 0.7f)),
+                    ) {
+                        controls()
+                    }
+                }
+            }
+            if (captions != null) {
+                SpatialPanel(
+                    modifier = SubspaceModifier
+                        .width(SpatialCaptionPanelWidth)
+                        .height(panelHeight)
+                        .movable(),
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(Color.Black),
+                        // Newest lines at the bottom, as in the flat overlay.
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        captions()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Moves the app between Android XR's Home Space (a flat window among others) and
+ * Full Space (the app alone, with spatial panels). Draws nothing where there is
+ * no XR session, which is every phone and tablet.
+ */
+@Composable
+internal fun XrSpaceToggle() {
+    val session = LocalSession.current ?: return
+    val inFullSpace = LocalSpatialCapabilities.current.isSpatialUiEnabled
+    TextButton(
+        onClick = {
+            if (inFullSpace) session.scene.requestHomeSpace() else session.scene.requestFullSpace()
+        },
+    ) {
+        Text(if (inFullSpace) "Home Space" else "Full Space", color = Color.White)
+    }
+}

@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -73,6 +74,7 @@ import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import androidx.media3.ui.compose.material3.buttons.PlayPauseButton
 import androidx.media3.ui.compose.state.rememberErrorState
+import androidx.xr.compose.platform.LocalSpatialCapabilities
 import com.livingpresence.mediakit.LadderResolver
 import com.livingpresence.mediakit.MediaKitConfig
 import com.livingpresence.mediakit.ProbedRendition
@@ -419,6 +421,148 @@ private fun ExoPlayerScreen(
     )
 
     val playbackError = rememberErrorState(player).error
+
+    // One control surface for both layouts: drawn over the video on a flat screen,
+    // and in an Orbiter under the video panel in Android XR's Full Space.
+    val controlsOverlay: @Composable (Modifier) -> Unit = { modifier ->
+        PlayerControlsOverlay(
+            modifier = modifier,
+            isPlaying = state.isPlaying,
+            durationMs = state.duration,
+            positionMs = state.currentPosition,
+            isLive = state.isLive,
+            isSeekable = state.isSeekable,
+            isScrubbing = isScrubbing,
+            sliderFraction = sliderFraction,
+            onSliderValueChange = {
+                isScrubbing = true
+                sliderFraction = it
+            },
+            onSliderValueChangeFinished = {
+                val dur = state.duration
+                if (dur > 0L) {
+                    val newPosition = (dur * sliderFraction).roundToLong()
+                        .coerceIn(0L, dur)
+                    player.seekTo(newPosition)
+                    state.currentPosition = newPosition
+                }
+                isScrubbing = false
+            },
+            onPlayPauseToggle = {
+                if (state.isPlaying) player.pause() else player.play()
+            },
+            onJumpToLive = {
+                player.seekToDefaultPosition()
+                player.play()
+                state.currentPosition = state.duration
+                sliderFraction = 1f
+                isScrubbing = false
+            },
+            onClose = closePlayer,
+            captionLanguage = captionController.selected.translateTo,
+            onThumbCenterXChanged = { thumbCenterRootX = it },
+            topRightControls = {
+                // Android XR only: switches between Home Space and Full Space.
+                XrSpaceToggle()
+                PlayerTopRightControls(
+                    captionController = captionController,
+                    // The caption overlay is drawn only while the
+                    // controls are down, so switching captions on has
+                    // to take the controls with it or nothing appears.
+                    onCaptionsShown = { showVideoControls = false },
+                    onCaptionMenuOpenChange = { captionMenuOpen = it },
+                    onToggleStats = { showStats = !showStats },
+                    qualityMenu = {
+                        QualityMenu(
+                            renditions = renditions,
+                            onSetAuto = {
+                                player.trackSelectionParameters = player.trackSelectionParameters
+                                    .buildUpon()
+                                    .clearVideoSizeConstraints()
+                                    .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, false)
+                                    .build()
+                            },
+                            onPinToRendition = { rendition ->
+                                player.trackSelectionParameters = player.trackSelectionParameters
+                                    .buildUpon()
+                                    .setMinVideoSize(rendition.width, rendition.height)
+                                    .setMaxVideoSize(rendition.width, rendition.height)
+                                    .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, false)
+                                    .build()
+                            },
+                            onDisableVideo = {
+                                player.trackSelectionParameters = player.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, true)
+                                    .build()
+                            }
+                        )
+                    },
+                )
+            }
+        )
+    }
+
+    // Android XR, Full Space: the video, its controls and the live captions each get
+    // their own place in space instead of being stacked on one surface. Everything
+    // else on this screen (the service-owned player, captions, background audio) is
+    // the same. Phones, tablets and XR's Home Space never get here: there
+    // isSpatialUiEnabled is false and the flat layout below is drawn as before.
+    if (LocalSpatialCapabilities.current.isSpatialUiEnabled) {
+        SpatialPlayerLayout(
+            videoAspectRatio = state.videoAspectRatio,
+            video = {
+                Box(
+                    modifier = Modifier.fillMaxSize().background(Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    // Letterboxed by aspect ratio, so resizing the panel never stretches it.
+                    Box(modifier = Modifier.aspectRatio(state.videoAspectRatio)) {
+                        PlayerSurface(
+                            player = player,
+                            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (playbackError == null) {
+                            key(resolvedMediaItemUri, reloadToken) {
+                                PlaybackGestures(
+                                    player = player,
+                                    // The controls live in their own Orbiter and stay up.
+                                    onToggleControls = {},
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                            }
+                        }
+                    }
+                    if (!state.firstFrameRendered && playbackError == null) {
+                        CircularProgressIndicator(color = Color.White)
+                    }
+                    if (playbackError != null) {
+                        PlayerErrorOverlay(
+                            error = playbackError,
+                            onRetry = onReload,
+                            onClose = closePlayer,
+                        )
+                    }
+                }
+            },
+            controls = { controlsOverlay(Modifier.fillMaxSize()) },
+            // Off means no panel at all, rather than an empty one floating beside the video.
+            captions = if (captionController.enabled) {
+                {
+                    CaptionOverlay(
+                        captions = captionController.captions,
+                        maxCues = SPATIAL_CAPTION_MAX_CUES,
+                        maxRows = SPATIAL_CAPTION_MAX_ROWS,
+                    )
+                }
+            } else {
+                null
+            },
+        )
+        return
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -508,80 +652,7 @@ private fun ExoPlayerScreen(
                                 controlsBoxWidthPx = coords.size.width.toFloat()
                             }
                     ) {
-                        PlayerControlsOverlay(
-                            modifier = Modifier.fillMaxSize(),
-                            isPlaying = state.isPlaying,
-                            durationMs = state.duration,
-                            positionMs = state.currentPosition,
-                            isLive = state.isLive,
-                            isSeekable = state.isSeekable,
-                            isScrubbing = isScrubbing,
-                            sliderFraction = sliderFraction,
-                            onSliderValueChange = {
-                                isScrubbing = true
-                                sliderFraction = it
-                            },
-                            onSliderValueChangeFinished = {
-                                val dur = state.duration
-                                if (dur > 0L) {
-                                    val newPosition = (dur * sliderFraction).roundToLong()
-                                        .coerceIn(0L, dur)
-                                    player.seekTo(newPosition)
-                                    state.currentPosition = newPosition
-                                }
-                                isScrubbing = false
-                            },
-                            onPlayPauseToggle = {
-                                if (state.isPlaying) player.pause() else player.play()
-                            },
-                            onJumpToLive = {
-                                player.seekToDefaultPosition()
-                                player.play()
-                                state.currentPosition = state.duration
-                                sliderFraction = 1f
-                                isScrubbing = false
-                            },
-                            onClose = closePlayer,
-                            captionLanguage = captionController.selected.translateTo,
-                            onThumbCenterXChanged = { thumbCenterRootX = it },
-                            topRightControls = {
-                                PlayerTopRightControls(
-                                    captionController = captionController,
-                                    // The caption overlay is drawn only while the
-                                    // controls are down, so switching captions on has
-                                    // to take the controls with it or nothing appears.
-                                    onCaptionsShown = { showVideoControls = false },
-                                    onCaptionMenuOpenChange = { captionMenuOpen = it },
-                                    onToggleStats = { showStats = !showStats },
-                                    qualityMenu = {
-                                        QualityMenu(
-                                            renditions = renditions,
-                                            onSetAuto = {
-                                                player.trackSelectionParameters = player.trackSelectionParameters
-                                                    .buildUpon()
-                                                    .clearVideoSizeConstraints()
-                                                    .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, false)
-                                                    .build()
-                                            },
-                                            onPinToRendition = { rendition ->
-                                                player.trackSelectionParameters = player.trackSelectionParameters
-                                                    .buildUpon()
-                                                    .setMinVideoSize(rendition.width, rendition.height)
-                                                    .setMaxVideoSize(rendition.width, rendition.height)
-                                                    .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, false)
-                                                    .build()
-                                            },
-                                            onDisableVideo = {
-                                                player.trackSelectionParameters = player.trackSelectionParameters
-                                                    .buildUpon()
-                                                    .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, true)
-                                                    .build()
-                                            }
-                                        )
-                                    },
-                                )
-                            }
-                        )
+                        controlsOverlay(Modifier.fillMaxSize())
                         
                         if (isScrubbing && state.duration > 0L) {
                             Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
