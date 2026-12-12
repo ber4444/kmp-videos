@@ -123,8 +123,9 @@ iOS signing is automatic: the workflow calls `app-store-connect fetch-signing-fi
 
 ## CI and published pages
 
-[`build.yml`](../.github/workflows/build.yml) builds Android and wasm, runs the unit tests, coverage,
-`:mediakit:apiCheck` and the server tests, and on `main` publishes the Dokka API docs and the
+[`build.yml`](../.github/workflows/build.yml) builds Android and wasm, runs the unit tests,
+`:mediakit:apiCheck` and the server tests (the Kover coverage step is off until Kover supports KMP on
+AGP 9), and on `main` publishes the Dokka API docs and the
 [privacy policy](https://ber4444.github.io/kmp-videos/privacy/) (from [`docs/privacy/`](privacy/)) to
 GitHub Pages. [`codeql.yml`](../.github/workflows/codeql.yml) runs code scanning, and
 [`dependabot.yml`](../.github/dependabot.yml) keeps dependencies current.
