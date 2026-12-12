@@ -1,4 +1,8 @@
 pluginManagement {
+    // Convention plugins (apollo.kmp.library, apollo.android.application, ...) that
+    // hold the module settings every module shares. See build-logic/.
+    includeBuild("build-logic")
+
     repositories {
         google()
         mavenCentral()
@@ -7,6 +11,9 @@ pluginManagement {
         gradlePluginPortal()
     }
 
+    // These versions duplicate gradle/libs.versions.toml, and stay duplicated:
+    // pluginManagement is evaluated before the version catalog exists, so it can't
+    // read it, and no convention plugin runs this early either. Bump both together.
     plugins {
         id("com.android.application") version "9.5.3"
         id("org.jetbrains.kotlin.android") version "2.4.21"
@@ -25,6 +32,9 @@ plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
 }
 
+// One of three copies of the security floors; the other two are in build.gradle.kts.
+// This one can't move to build-logic: the settings buildscript classpath is resolved
+// before any included build or convention plugin is available.
 buildscript {
     configurations.all {
         resolutionStrategy.eachDependency {

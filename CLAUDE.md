@@ -13,6 +13,7 @@ working summary. When the two disagree, the code wins — fix whichever doc is s
 | `:androidApp` | Android application shell: `MainActivity`, manifest (two foreground services, Discord redirect filter), signing, R8 config |
 | `:composeApp` | All app UI and every platform integration. Source sets: `commonMain`, `androidMain`, `iosMain`, `wasmJsMain`, plus `nonAndroidMain` (shared parent of iOS + wasm, added by extending the default hierarchy template — not with manual `dependsOn`) |
 | `:mediakit` | Pure-Kotlin playback SDK (HLS parsing, ladder synthesis, rendition probing). `commonMain` only; `androidMain` holds just a manifest. Has a public, ABI-checked API |
+| `build-logic/` | Included build with the convention plugins every module applies: `apollo.kmp.library` (`:composeApp`, `:mediakit`), `apollo.android.application` (`:androidApp`), `apollo.explicit.api`, `apollo.kotlin.jvm` (`:server`). `ApolloBuild.kt` holds the shared JDK, minSdk and compileSdk |
 | `:server` | Ktor token and feed-policy service on Fly.io (`apollo-videos-tokens`). Holds the Soniox key, `STREAM_HOST`, manifest URLs, and the Apollo guild check |
 | `iosApp/` | SwiftUI host, generated from `iosApp/project.yml` by `xcodegen`; it links a *prebuilt* `ComposeApp.framework` |
 | `eval/` | Python caption-provider eval harness (own venv, own gitignored `.env`) |
@@ -67,21 +68,23 @@ so iOS tasks are disabled there and nothing in CI compiles Kotlin/Native. If you
 touch `iosMain`, Swift, or the cinterop, build the iOS framework locally.
 
 Toolchain: **JDK 21 everywhere, one version.** The Gradle daemon
-(`gradle/gradle-daemon-jvm.properties`), compilation through `jvmToolchain(21)` and
-`jvmTarget`, `:androidApp`'s `compileOptions`, every `setup-java` step in both GitHub
-Actions workflows, and both `codemagic.yaml` workflows (`java: 21`). 21 is the
+(`gradle/gradle-daemon-jvm.properties`), compilation (`jvmToolchain`, `jvmTarget` and
+`:androidApp`'s `compileOptions`, all set once in `build-logic`'s `ApolloBuild`),
+`build-logic`'s own `jvmToolchain(21)`, every `setup-java` step in both GitHub
+Actions workflows, both `codemagic.yaml` workflows (`java: 21`), and the
+`server/Dockerfile` base images. 21 is the
 ceiling: Codemagic's Linux image installs no JDK above it, and its macOS image
 jumps from 21 to 26. Regenerate the daemon file with
 `./gradlew updateDaemonJvm --jvm-version=21` rather than hand-editing it — the
 `toolchainUrl` entries are per-platform foojay package downloads that have to match
 `toolchainVersion`. Versions live in `gradle/libs.versions.toml`, but the Kotlin, AGP and
 Compose plugin versions are *also* pinned in `settings.gradle.kts`
-`pluginManagement`. Bump both together.
+`pluginManagement`, which is evaluated before the catalog exists. Bump both together.
 
 ## Explicit API mode
 
-`:composeApp` and `:mediakit` both compile with `explicitApi()`. Every
-declaration needs a visibility modifier, or the build fails.
+`:composeApp` and `:mediakit` both apply `apollo.explicit.api`, which turns on
+`explicitApi()`. Every declaration needs a visibility modifier, or the build fails.
 
 - **`:composeApp`: default to `internal`.** Anything public is exported into the
   `ComposeApp.framework` Objective-C header and becomes API `:androidApp` can
@@ -131,8 +134,11 @@ declaration needs a visibility modifier, or the build fails.
 
 ## Conventions and traps
 
-- **`minSdk = 24` is set in three places**: `:androidApp`, `:composeApp` and
-  `:mediakit`. Change all three together. iOS deploys to 16.0 (`iosApp/project.yml`).
+- **minSdk (24) and compileSdk (37.2) are set once**, in `build-logic`'s
+  `ApolloBuild`, for `:androidApp`, `:composeApp` and `:mediakit` alike. A module
+  that needs an Android setting the others share should get it from a convention
+  plugin, not a hand copy. CI's `sdkmanager` step installs the compileSdk platform,
+  so move it with a compileSdk bump. iOS deploys to 16.0 (`iosApp/project.yml`).
 - **`Res.drawable.*` throws `MissingResourceException` on Android.** The KMP
   Android library plugin packages no `composeResources/` for Android. Shared
   images go through the host's `res/drawable` via `HostBridge`; see
