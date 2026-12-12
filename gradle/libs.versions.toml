@@ -33,6 +33,10 @@ robolectric = "4.18.1"
 xr-compose = "1.0.0-rc01"
 
 [libraries]
+# The Gradle plugins themselves, for build-logic's convention plugins to compile
+# against. They share the version refs with the plugin aliases below.
+android-gradlePlugin = { module = "com.android.tools.build:gradle", version.ref = "agp" }
+kotlin-gradlePlugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 androidx-compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest", version.ref = "compose" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activityCompose" }
@@ -92,6 +96,11 @@ media3-ui-compose-material3 = { module = "androidx.media3:media3-ui-compose-mate
 androidx-xr-compose = { module = "androidx.xr.compose:compose", version.ref = "xr-compose" }
 
 [plugins]
+# build-logic's convention plugins. No version: the build includes them from source.
+apollo-kmp-library = { id = "apollo.kmp.library" }
+apollo-android-application = { id = "apollo.android.application" }
+apollo-explicit-api = { id = "apollo.explicit.api" }
+apollo-kotlin-jvm = { id = "apollo.kotlin.jvm" }
 androidApplication = { id = "com.android.application", version.ref = "agp" }
 androidLibrary = { id = "com.android.library", version.ref = "agp" }
 kotlinMultiplatformAndroidLibrary = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }

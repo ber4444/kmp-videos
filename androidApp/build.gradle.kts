@@ -1,7 +1,8 @@
 import java.util.Properties
 
 plugins {
-    alias(libs.plugins.androidApplication)
+    // compileSdk, minSdk and the Java level: see build-logic's ApolloBuild.
+    alias(libs.plugins.apollo.android.application)
     alias(libs.plugins.compose.compiler)
 }
 
@@ -20,20 +21,9 @@ val stableResourceIds = file("stable-resource-ids.txt")
 
 android {
     namespace = "com.livingpresence.inner.circle.squared"
-    // 37.2, not plain 37 (which is 37.0): androidx.compose 1.13.0 ships AAR
-    // metadata declaring minCompileSdk 37.1, and checkAarMetadata fails the build
-    // against the .0 platform. A minor platform only adds APIs, so this widens
-    // what compiles and changes no runtime behavior. :composeApp and :mediakit
-    // set the same version through the KMP android block — move all three together.
-    compileSdk {
-        version = release(37) { minorApiLevel = 2 }
-    }
 
     defaultConfig {
         applicationId = "com.livingpresence.inner.circle.squared"
-        // 24 (Android 7.0), not 23: androidx.work 2.12.0 — and androidx in general —
-        // no longer supports Marshmallow, and the manifest merger refuses the mismatch.
-        minSdk = 24
         // 37 opts into Android 17's background audio hardening: a backgrounded
         // app only keeps audio if its foreground service was started while the
         // app was visible. PlaybackService is only ever started by the
@@ -114,11 +104,6 @@ android {
                 "proguard-rules.pro"
             )
         }
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
     }
 }
 

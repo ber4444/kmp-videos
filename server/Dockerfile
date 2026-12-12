@@ -8,6 +8,9 @@ WORKDIR /src
 COPY gradlew ./
 COPY gradle ./gradle
 COPY settings.gradle.kts build.gradle.kts ./
+# settings.gradle.kts includes build-logic, and :server applies its apollo.kotlin.jvm
+# convention plugin.
+COPY build-logic ./build-logic
 COPY server/build.gradle.kts ./server/
 
 # `settings.gradle.kts` includes the Android/KMP modules, whose plugins are not

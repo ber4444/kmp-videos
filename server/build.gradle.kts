@@ -1,16 +1,8 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-
 plugins {
-    alias(libs.plugins.kotlinJvm)
+    // Kotlin/JVM on JDK 21: see build-logic's ApolloBuild.
+    alias(libs.plugins.apollo.kotlin.jvm)
     alias(libs.plugins.kotlinx.serialization)
     application
-}
-
-kotlin {
-    jvmToolchain(21)
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_21)
-    }
 }
 
 application {

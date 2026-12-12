@@ -5,7 +5,9 @@ buildscript {
     // trip Dependabot alerts.
     // Force patched versions on the buildscript classpath so only fixed versions are ever resolved.
     // (Inlined rather than shared with the allprojects block below: the buildscript block is
-    // evaluated before top-level script declarations exist.)
+    // evaluated before top-level script declarations exist, and before any convention plugin
+    // from build-logic can be applied. settings.gradle.kts holds a third copy for the same
+    // reason. To raise a floor, change every copy that lists it.)
     configurations.all {
         resolutionStrategy.eachDependency {
             when {
@@ -73,6 +75,8 @@ plugins {
     alias(libs.plugins.dokka) apply false
     alias(libs.plugins.kover) apply true
 }
+// The convention plugins in build-logic need no `apply false` here: they compile against
+// AGP and the Kotlin Gradle plugin as compileOnly and load them from the classpath above.
 
 // Dummy task to satisfy GitHub CodeQL Default Setup Autobuilder.
 // CodeQL executes `testClasses` by default. We map this to all Kotlin compilation tasks
@@ -83,7 +87,8 @@ val isMac = System.getProperty("os.name").startsWith("Mac OS X")
 // libraries the AGP plugin classpath pulls in (see the buildscript block) also appear in
 // AGP-injected project configurations — e.g. the Unified Test Platform, which brings in
 // protobuf-java/protobuf-kotlin. Apply the override to every project configuration. Keep this
-// list in sync with the buildscript block above.
+// list in sync with the buildscript block above. It stays here rather than in build-logic: a
+// convention plugin would move this copy, not remove it, since both buildscript copies must stay.
 fun DependencyResolveDetails.forceSecurityPatchedVersions() {
     when {
         // Only the 4.1 line — see the note in the buildscript block above.

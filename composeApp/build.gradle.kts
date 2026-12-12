@@ -1,11 +1,13 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
-    id("com.android.kotlin.multiplatform.library")
-    alias(libs.plugins.kotlinMultiplatform)
+    // Kotlin Multiplatform with an Android target, JDK 21, compileSdk and minSdk: see
+    // build-logic's ApolloBuild.
+    alias(libs.plugins.apollo.kmp.library)
+    // Explicit API mode: see the note at the top of the kotlin block for why.
+    alias(libs.plugins.apollo.explicit.api)
     alias(libs.plugins.composeMultiplatform)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.kotlinx.serialization)
@@ -16,28 +18,14 @@ kotlin {
     // Everything public here is API: :androidApp compiles against it, and the iOS
     // framework exports all of it into the Objective-C header Swift imports, which
     // grows the header and the framework link even for declarations Swift never
-    // calls. Explicit API mode makes every declaration state its visibility, and
-    // only the host entry points are public: HostBridge, PipController,
-    // DiscordConfig, DiscordAuthBroker and TranscriptionSecrets for :androidApp,
-    // mainViewController/handleDeepLink for Swift, and main for wasm. The rest is
-    // internal.
-    explicitApi()
-
-    jvmToolchain(21)
+    // calls. Explicit API mode (apollo.explicit.api, above) makes every declaration
+    // state its visibility, and only the host entry points are public: HostBridge,
+    // PipController, DiscordConfig, DiscordAuthBroker and TranscriptionSecrets for
+    // :androidApp, mainViewController/handleDeepLink for Swift, and main for wasm.
+    // The rest is internal.
 
     android {
         namespace = "com.livingpresence.inner.circle.squared.shared"
-        // 37.2 for androidx.compose 1.13.0's minCompileSdk — see the note in
-        // :androidApp. The KMP android block has no compileSdkMinor property, so
-        // the minor version goes through the compileSdk spec.
-        compileSdk {
-            version = release(37) { minorApiLevel = 2 }
-        }
-        // Keep in step with :androidApp and :mediakit — see the note there.
-        minSdk = 24
-        compilerOptions {
-            jvmTarget.set(JvmTarget.JVM_21)
-        }
         withHostTest {
             // Compose touch tests launch an activity under Robolectric, which
             // needs the merged test manifest and Android resources.

@@ -5,8 +5,8 @@ signing, and the store pipeline.
 
 ## Android
 
-The app runs on Android 7.0+ (`minSdk = 24`, kept in step across `:androidApp`, `:composeApp` and
-`:mediakit`, because current androidx no longer supports API 23). It compiles against API 37.2 and
+The app runs on Android 7.0+ (`minSdk = 24`, set once in `build-logic`'s `ApolloBuild` for
+`:androidApp`, `:composeApp` and `:mediakit`, because current androidx no longer supports API 23). It compiles against API 37.2 and
 targets API 37.
 
 ### Release signing
