@@ -3,8 +3,8 @@
 Apollo Videos: a Compose Multiplatform app (Android, iOS, wasmJs) that plays
 live/recorded HLS from a Wowza nDVR server, synthesizes a client-side ABR ladder
 from unadvertised sibling renditions, and captions it live through Soniox. The
-README explains *why* things are the way they are; this file is the working
-summary. When the two disagree, the code wins — fix whichever doc is stale.
+README and `docs/` explain *why* things are the way they are; this file is the
+working summary. When the two disagree, the code wins — fix whichever doc is stale.
 
 ## Modules
 
@@ -57,7 +57,7 @@ Store builds are not in GitHub Actions: `codemagic.yaml` holds an
 workflow, scheduled weekly from the Codemagic dashboard. Both look up the next
 build number from the store at build time, so don't bump `versionCode` or
 `CURRENT_PROJECT_VERSION` for them; bump only the user-visible `versionName` /
-`MARKETING_VERSION`. The README's "Codemagic CI/CD" section lists the
+`MARKETING_VERSION`. The "Codemagic" section of `docs/building.md` lists the
 dashboard-side pieces (variable groups, keystore reference, ASC integration).
 
 The Robolectric suites live in `composeApp/src/androidHostTest`. CI runs on Linux,
