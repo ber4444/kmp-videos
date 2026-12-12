@@ -11,6 +11,13 @@ updates:
       gradle:
         patterns:
           - "*"
+    # Hold Kotlin below 2.5 until CodeQL can analyze it (github/codeql issue 23167,
+    # planned for CodeQL 2.27.8). Kotlin 2.5.0 builds fine, but the CodeQL Kotlin
+    # extractor rejects anything at or above 2.4.30. Remove this once the
+    # codeql-action bundle ships that support.
+    ignore:
+      - dependency-name: "org.jetbrains.kotlin*"
+        versions: [">= 2.4.30"]
     # jackson is no longer suppressed here. Dokka 2.2.0 dropped the jackson 2.12.x pin (and the
     # TypeFactory(LRUMap) call removed in jackson 2.16) that previously made those advisories
     # unfixable, so build.gradle.kts now forces the patched 2.18.x on every classpath.
