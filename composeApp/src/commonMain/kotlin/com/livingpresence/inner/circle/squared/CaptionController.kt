@@ -41,7 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
  *
  * @param options every row of the caption menu, in display order.
  * @param selected the row the viewer is on; the first one ("No translation") means captions
- *   are off, which is where every player starts.
+ *   are off. A player opens on the viewer's stored choice (see [rememberCaptionController]).
  * @param provider the active streaming ASR provider.
  * @param status the router's connection/lifecycle state.
  * @param error the router's last error (missing key, connection failure, …).

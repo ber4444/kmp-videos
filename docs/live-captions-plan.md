@@ -78,7 +78,9 @@ before `feedPcm` (reuse the anti-aliased resampler already in `TranscriptionEngi
 on both platforms with the language menu, and the key is server-side (PR #74/#77). The caption
 *language* choice now persists across videos and app launches too (see the caption menu
 section below) — provider selection (`TranscriptionSettings`) does not, but that is moot while
-Soniox is the only provider the UI offers. What is left is **Phase 4 (Wasm)**.
+Soniox is the only provider the UI offers. **Phase 4 (Wasm)** shipped in a different form: the web
+player taps the video element's audio with a `ScriptProcessorNode` ([#39](https://github.com/ber4444/kmp-videos/pull/39)). Moving that tap to an
+`AudioWorklet`, as 4.1 planned, is [#143](https://github.com/ber4444/kmp-videos/issues/143).
 
 **Still unverified end-to-end on any platform**: captions have never been watched working
 against a real live event. Everything below is compile- and unit-verified only.
@@ -175,7 +177,8 @@ resolves the per-platform engine (android/darwin/js already in deps) with no eng
   been watched working against a real live event.
 
 ### Phase 4 — Web (optional)
-- [ ] 4.1 WebAudio `AudioWorklet` PCM tap → `feedPcm` via `ktor-client-js`.
+- [ ] 4.1 WebAudio `AudioWorklet` PCM tap → `feedPcm` via `ktor-client-js`. Web captions run today
+  on a `ScriptProcessorNode` tap; the worklet is [#143](https://github.com/ber4444/kmp-videos/issues/143).
 
 ### Phase 5 — Docs / cleanup
 - [x] 5.1 README states captions are cloud-streamed. The feature had no entry in

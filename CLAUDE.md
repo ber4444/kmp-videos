@@ -3,8 +3,8 @@
 Apollo Videos: a Compose Multiplatform app (Android, iOS, wasmJs) that plays
 live/recorded HLS from a Wowza nDVR server, synthesizes a client-side ABR ladder
 from unadvertised sibling renditions, and captions it live through Soniox. The
-README explains *why* things are the way they are; this file is the working
-summary. When the two disagree, the code wins — fix whichever doc is stale.
+README and `docs/` explain *why* things are the way they are; this file is the
+working summary. When the two disagree, the code wins — fix whichever doc is stale.
 
 ## Modules
 
@@ -17,6 +17,7 @@ summary. When the two disagree, the code wins — fix whichever doc is stale.
 | `iosApp/` | SwiftUI host, generated from `iosApp/project.yml` by `xcodegen`; it links a *prebuilt* `ComposeApp.framework` |
 | `eval/` | Python caption-provider eval harness (own venv, own gitignored `.env`) |
 | `e2e/` | Playwright smoke test that the wasm production build renders something |
+| `web/`, `tools/deploy_web.sh` | Static Caddy host for the wasm build on Fly.io (`apollo-videos-web`); the script builds `wasmJsBrowserDistribution` and runs `flyctl deploy` |
 
 Package root: `com.livingpresence.inner.circle.squared`. There's no DI framework:
 wiring is by constructor (`rememberMainViewModel()` in `App.kt`).
@@ -37,7 +38,7 @@ wiring is by constructor (`rememberMainViewModel()` in `App.kt`).
 ./gradlew :mediakit:jvmTest                  # fastest loop for SDK logic
 ./gradlew :mediakit:allTests                 # SDK on every target
 ./gradlew :composeApp:allTests               # adds the commonTest suites
-./gradlew koverXmlReport
+./gradlew koverXmlReport                    # off in CI: Kover doesn't work with KMP on AGP 9 yet
 
 # iOS (macOS only)
 ./gradlew :composeApp:linkDebugFrameworkIosSimulatorArm64
@@ -54,10 +55,11 @@ cd iosApp && xcodegen generate && xcodebuild -project ICSApp.xcodeproj -scheme I
 
 Store builds are not in GitHub Actions: `codemagic.yaml` holds an
 `android-release` (Play internal track) and an `ios-release` (TestFlight)
-workflow, scheduled weekly from the Codemagic dashboard. Both look up the next
+workflow, each scheduled weekly from the Codemagic dashboard; `ios-release` also
+runs on every push to `main`. Both look up the next
 build number from the store at build time, so don't bump `versionCode` or
 `CURRENT_PROJECT_VERSION` for them; bump only the user-visible `versionName` /
-`MARKETING_VERSION`. The README's "Codemagic CI/CD" section lists the
+`MARKETING_VERSION`. The "Codemagic" section of `docs/building.md` lists the
 dashboard-side pieces (variable groups, keystore reference, ASC integration).
 
 The Robolectric suites live in `composeApp/src/androidHostTest`. CI runs on Linux,
@@ -96,7 +98,7 @@ declaration needs a visibility modifier, or the build fails.
   compile fails with `EXPOSED_PARAMETER_TYPE`.
 - Compose resources are internal (`publicResClass = false`).
 - **`:mediakit`: public is the SDK surface.** Any public API change shows up in
-  `mediakit/api/mediakit.api`. Run `./gradlew :mediakit:apiDump` and commit the
+  `mediakit/api/jvm/mediakit.api` and `mediakit/api/android/mediakit.api`. Run `./gradlew :mediakit:apiDump` and commit the
   dump as part of the change. An unintended diff there means a binary break.
 
 ## Secrets and configuration
@@ -215,7 +217,8 @@ declaration needs a visibility modifier, or the build fails.
   passes `active = false` to `rememberCaptionController` while its activity is
   stopped or the phone is connected to Android Auto.
 - **Android XR has its own player layout, in Full Space only.**
-  `ExoPlayerScreen` hands off to `SpatialPlayerLayout` (`XrPlayerLayout.kt`) while
+  `ExoPlayerScreen` (`Platform.android.kt`) hands off to `SpatialPlayerLayout`
+  (`XrPlayerLayout.kt`) while
   `LocalSpatialCapabilities.current.isSpatialUiEnabled` is true: video in a
   `SpatialPanel`, `PlayerControlsOverlay` in an `Orbiter`, captions in a side
   panel. The controls are one `controlsOverlay` lambda shared by both layouts, so
@@ -223,7 +226,8 @@ declaration needs a visibility modifier, or the build fails.
   session. Spatial offsets are y-up: a gap *below* a panel is a negative `y`.
   A `Subspace` holds its content to the recommended content box, so panels side
   by side must fit it together, or the last one is squeezed.
-  Check XR changes in the Android XR emulator; CI only compiles them.
+  Check XR changes in the Android XR emulator (setup in `docs/android-xr.md`);
+  CI only compiles them.
 - Captions run on Soniox only. Deepgram code still compiles, but nothing renders
   `CaptionProviderButton`. Re-enabling it would also mean updating
   `docs/privacy/`, which names Soniox alone.

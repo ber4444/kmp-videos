@@ -10,11 +10,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.test.utils.FakeMediaSourceFactory
+import androidx.media3.test.utils.FakeTimeline
 import androidx.media3.test.utils.TestExoPlayerBuilder
 import androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil
 import androidx.test.core.app.ApplicationProvider
 import com.livingpresence.mediakit.ProbedRendition
 import com.livingpresence.mediakit.RenditionTier
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -53,8 +55,13 @@ class BackgroundAudioPolicyTest {
     @Before
     fun setUp() {
         // Fake sources never touch the network, and prepare() still moves the player to
-        // BUFFERING, which is all the swap decisions look at.
-        player = TestExoPlayerBuilder(context).setMediaSourceFactory(FakeMediaSourceFactory()).build()
+        // BUFFERING, which is all the swap decisions look at. They last an hour, like an event.
+        // FakeTimeline's default window is 10 s, and once ExoPlayer's playback thread has
+        // prepared it, a position such as 900_000 ms is clamped to its end (9_999 ms). Whether
+        // an assertion read the position before or after that depended on the playback thread's
+        // timing, so the position checks passed or failed from run to run.
+        val anEvent = FakeTimeline.TimelineWindowDefinition.Builder().setDurationUs(1.hours.inWholeMicroseconds)
+        player = TestExoPlayerBuilder(context).setMediaSourceFactory(FakeMediaSourceFactory(anEvent)).build()
     }
 
     @After
