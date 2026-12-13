@@ -143,3 +143,5 @@ internal actual fun LiveEventThumbnail(
         }
     }
 }
+
+internal actual val showsAppLinks: Boolean = true

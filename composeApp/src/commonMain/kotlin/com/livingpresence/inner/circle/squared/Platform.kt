@@ -116,3 +116,10 @@ internal expect fun loginBackgroundModifier(): Modifier
  * until it is touched: a returning member would wait on a spinner for a tap.
  */
 internal expect val onScreenLifecycleState: Lifecycle.State
+
+/**
+ * Whether the landing page shows [AppLinksRow] (Google Play, TestFlight and the
+ * privacy policy). True on the web only: an installed store build is already
+ * where the store links lead, and its store listing carries the policy link.
+ */
+internal expect val showsAppLinks: Boolean

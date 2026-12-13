@@ -239,6 +239,10 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   `docs/privacy/`, which names Soniox alone.
 - Changing what the app sends where (audio, tokens, identifiers) means updating
   the privacy policy in `docs/privacy/index.html`, the page Google Play links to.
+- **The web landing page links the stores and the privacy policy.** `AppLinks.kt`
+  holds the Google Play, TestFlight and privacy policy URLs; `showsAppLinks` is
+  true only on wasm, since store builds are already installed from those stores.
+  If one of those URLs changes, change it in the README too.
 - Gradle comments in this repo explain *why* a setting exists, usually with the
   failure it prevents. Read them before changing a setting, and write new ones
   the same way.

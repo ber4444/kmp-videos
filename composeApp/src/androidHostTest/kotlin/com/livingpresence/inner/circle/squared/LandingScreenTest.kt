@@ -1,5 +1,8 @@
 package com.livingpresence.inner.circle.squared
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
@@ -89,5 +92,57 @@ class LandingScreenTest {
             assertEquals(1, retries)
             assertEquals(0, connections)
         }
+    }
+
+    @Test
+    fun webLinksOpenTheStoresAndThePrivacyPolicy() = runComposeUiTest {
+        val opened = mutableListOf<String>()
+        val uriHandler = object : UriHandler {
+            override fun openUri(uri: String) {
+                opened += uri
+            }
+        }
+        setContent {
+            CompositionLocalProvider(LocalUriHandler provides uriHandler) {
+                InnerCircleSquaredTheme {
+                    LandingScreen(
+                        state = DiscordConnectionState.Disconnected,
+                        onConnect = {},
+                        onRetry = {},
+                        onTryAgain = {},
+                        onConcerts = {},
+                        showLinks = true,
+                    )
+                }
+            }
+        }
+
+        onNodeWithText("Google Play").performClick()
+        onNodeWithText("TestFlight").performClick()
+        onNodeWithText("Privacy policy").performClick()
+        runOnIdle {
+            assertEquals(
+                listOf(AppLinks.GOOGLE_PLAY, AppLinks.TESTFLIGHT, AppLinks.PRIVACY_POLICY),
+                opened,
+            )
+        }
+    }
+
+    /** The Android build is installed from the store, so it shows no store links. */
+    @Test
+    fun androidLandingShowsNoStoreLinks() = runComposeUiTest {
+        setContent {
+            InnerCircleSquaredTheme {
+                LandingScreen(
+                    state = DiscordConnectionState.Disconnected,
+                    onConnect = {},
+                    onRetry = {},
+                    onTryAgain = {},
+                    onConcerts = {},
+                )
+            }
+        }
+
+        onNodeWithText("Privacy policy").assertDoesNotExist()
     }
 }
