@@ -503,3 +503,5 @@ internal actual fun LiveEventThumbnail(
         Box(modifier = modifier.background(Color.DarkGray))
     }
 }
+
+internal actual val showsAppLinks: Boolean = false

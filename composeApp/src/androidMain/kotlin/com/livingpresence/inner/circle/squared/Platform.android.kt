@@ -955,3 +955,5 @@ private fun nextPortraitResizeMode(mode: ResizeMode): ResizeMode = when (mode) {
 }
 
 
+
+internal actual val showsAppLinks: Boolean = false

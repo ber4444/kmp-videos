@@ -4,8 +4,9 @@ A Compose Multiplatform (Android, iOS, wasmJs) app for live and recorded HLS eve
 Media3/ExoPlayer on Android and AVPlayer on iOS, with a standalone KMP playback SDK
 ([`:mediakit`](mediakit/README.md)).
 
-Live on [Google Play](https://play.google.com/store/apps/details?id=com.livingpresence.inner.circle.squared)
-and [Apple TestFlight](https://testflight.apple.com/join/YBHu9W7V).
+Live on [Google Play](https://play.google.com/store/apps/details?id=com.livingpresence.inner.circle.squared),
+[Apple TestFlight](https://testflight.apple.com/join/YBHu9W7V)
+and [the web](https://apollo-videos-web.fly.dev).
 Read about it: [Live, translated captions on mobile video](https://medium.com/proandroiddev/live-translated-captions-on-mobile-video-73adcc6e0111) (ProAndroidDev).
 
 ## Features

@@ -173,6 +173,8 @@ private fun rememberDiscordConnectionViewModel(feedPolicy: FeedPolicyClient): Di
  * @param onTryAgain Clear a failed/denied result and return to the connect button.
  * @param onConcerts Open the public concert feed without Discord authorization.
  * @param modifier Layout modifier from the caller.
+ * @param showLinks Show the store and privacy policy links under the gate. Defaults
+ *   to the platform's [showsAppLinks]; a parameter so tests can turn it on.
  */
 @Composable
 internal fun LandingScreen(
@@ -182,6 +184,7 @@ internal fun LandingScreen(
     onTryAgain: () -> Unit,
     onConcerts: () -> Unit,
     modifier: Modifier = Modifier,
+    showLinks: Boolean = showsAppLinks,
 ) {
     Box(
         modifier = modifier
@@ -236,6 +239,11 @@ internal fun LandingScreen(
                 onRetry = onRetry,
                 onTryAgain = onTryAgain,
             )
+
+            if (showLinks) {
+                Spacer(modifier = Modifier.height(24.dp))
+                AppLinksRow()
+            }
         }
     }
 }
