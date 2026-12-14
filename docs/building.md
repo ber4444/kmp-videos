@@ -110,8 +110,8 @@ The workflows depend on this dashboard-side configuration:
   the JSON key of a Play Console service account with release permission on the app. Play requires an
   app's very first bundle to be uploaded by hand; after that the workflow publishes on its own.
 - **Android keystore**: the Play upload keystore, uploaded under *Team settings → Code signing
-  identities → Android* with the reference name `apollo_videos_upload_key`. The workflow writes it
-  into `~/key.properties`, the same file a developer machine uses.
+  identities → Android* with the reference name `ics` (`android_signing` in `codemagic.yaml`). The
+  workflow writes it into `~/key.properties`, the same file a developer machine uses.
 
 iOS signing is automatic: the workflow calls `app-store-connect fetch-signing-files` on every build.
 

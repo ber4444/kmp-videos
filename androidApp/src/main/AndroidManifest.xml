@@ -39,6 +39,17 @@
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
 
+        <!-- ARCore arrives with the Android XR player: androidx.xr.compose → scenecore →
+             androidx.xr.arcore:arcore-play-services → com.google.ar:core, whose manifest
+             adds com.google.ar.core.min_apk_version. Google Play rejects a bundle that
+             has that tag but doesn't say whether ARCore is required ("The ARCore
+             dependency type 'com.google.ar.core' is missing"), which failed the
+             2026-12-13 upload. Optional, because the player never uses ARCore: Play must
+             neither hide the app from devices without it nor install it. -->
+        <meta-data
+            android:name="com.google.ar.core"
+            android:value="optional" />
+
         <!-- launchMode=singleTask so the Discord OAuth redirect below re-enters the
              existing task via onNewIntent instead of stacking a second instance. -->
         <activity
