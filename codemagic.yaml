@@ -1,11 +1,16 @@
-# Store builds run on Codemagic. Two workflows, one per store, both meant to run
-# on a weekly schedule.
+# Store builds run on Codemagic. Two workflows, one per store, each run only on a
+# weekly schedule or by hand ("Start new build").
 #
 # Codemagic has no schedule syntax in this file: the cadence is set in the
 # dashboard under the app's "Scheduled builds" tab (branch main, one workflow
 # per schedule, a weekday and a UTC time). Builds started that way are labelled
-# "Schedule" in the build list. The README's "Codemagic CI/CD" section lists
-# every dashboard-side piece these workflows rely on.
+# "Schedule" in the build list. The "Codemagic" section of docs/building.md
+# lists every dashboard-side piece these workflows rely on.
+#
+# Neither workflow has a `triggering:` block, on purpose: testers get one build a
+# week, not one per merge. A push trigger would also need a Codemagic webhook on
+# the repository, which this app doesn't have; the iOS push trigger that used to
+# be here never fired for that reason.
 #
 # Neither workflow bumps a version by hand. Each asks its store for the highest
 # build number it already has and ships that + 1, so a scheduled build never
@@ -115,13 +120,6 @@ workflows:
     max_build_duration: 120
     integrations:
       app_store_connect: Apollo Videos       # name of the ASC API key in Codemagic
-    triggering:
-      events:
-        - push
-      branch_patterns:
-        - pattern: main
-          include: true
-          source: true
     environment:
       groups:
         - app_secrets                        # SONIOX_TOKEN_URL, DISCORD_CLIENT_ID.

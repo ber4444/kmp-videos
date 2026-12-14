@@ -56,8 +56,8 @@ cd iosApp && xcodegen generate && xcodebuild -project ICSApp.xcodeproj -scheme I
 
 Store builds are not in GitHub Actions: `codemagic.yaml` holds an
 `android-release` (Play internal track) and an `ios-release` (TestFlight)
-workflow, each scheduled weekly from the Codemagic dashboard; `ios-release` also
-runs on every push to `main`. Both look up the next
+workflow, each scheduled weekly from the Codemagic dashboard (Sundays 22:00 PST)
+and otherwise started by hand; merging to `main` ships nothing. Both look up the next
 build number from the store at build time, so don't bump `versionCode` or
 `CURRENT_PROJECT_VERSION` for them; bump only the user-visible `versionName` /
 `MARKETING_VERSION`. The "Codemagic" section of `docs/building.md` lists the

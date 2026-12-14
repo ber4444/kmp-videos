@@ -86,10 +86,13 @@ Store builds run on [Codemagic](https://codemagic.io/) from [`codemagic.yaml`](.
 | Workflow | Builds | Ships to | Runs |
 | --- | --- | --- | --- |
 | `android-release` | `:androidApp:bundleRelease`, signed with the Play upload key | Google Play, `internal` track (`GOOGLE_PLAY_TRACK` changes it) | Weekly |
-| `ios-release` | Release framework, `xcodegen`, archive, IPA | TestFlight, *Internal Testing* group | Weekly, and on every push to `main` |
+| `ios-release` | Release framework, `xcodegen`, archive, IPA | TestFlight, *Internal Testing* group | Weekly |
 
 Codemagic has no schedule syntax in the YAML, so the weekly runs are set in the dashboard's
-*Scheduled builds* tab: one schedule per workflow, branch `main`, a weekday and a UTC time.
+*Scheduled builds* tab: one schedule per workflow, branch `main`, a weekday and a UTC time. Both
+currently run Sundays at 22:00 PST (06:00 UTC Monday). Merging to `main` doesn't ship anything; to
+release between weekly runs, use *Start new build* on the workflow. Neither workflow has a push
+trigger, and the app has no Codemagic webhook, which a push trigger would also need.
 
 Neither workflow needs a version bump between runs. Each asks its store for the highest build number
 it holds and ships that plus one: Android through `-PversionCode=` (the value in
