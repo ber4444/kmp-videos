@@ -162,28 +162,57 @@ before answering — this requirement has been revised more than once.
 ### Screenshots
 
 Required, and a submission is blocked without them. Because the binary is universal
-(section 0), **both** sets are mandatory:
+(section 0), **both** sets are mandatory. These are the sizes App Store Connect asked
+for in December 2026; Apple has changed the required iPhone size before (an earlier
+version of this page asked for 6.9"), so trust the upload page over this table:
 
-| Device set | Size | Count |
+| Device set (App Store Connect's label) | Screenshot sizes, portrait or landscape | Count |
 |---|---|---|
-| iPhone 6.9" | 1320 × 2868 or 1290 × 2796 | 1–10, at least 1 |
+| iPhone with Dynamic Island (medium display), 6.1" or 6.3" | 1206 × 2622 or 1179 × 2556 | 1–10, at least 1 |
 | iPad 13" | 2064 × 2752 or 2048 × 2732 | 1–10, at least 1 |
 
-One iPhone set is scaled down for smaller iPhones, so a single 6.9" set covers the
-phone lineup. Shoot six, in this order — it is the same tour as the TestFlight
-"What to Test", which is not a coincidence:
+App Store Connect scales the iPhone set down to smaller iPhones on its own. The same
+page also has an **iPhone Duo** tab, which 1.2 leaves empty, and an Apple Watch tab,
+which does not apply.
 
-1. The landing screen with *Connect to Discord*.
-2. The feed, with a LIVE badge and duration labels visible.
-3. Playback with the controls showing.
-4. The quality menu open over the video (Auto plus the fixed renditions).
-5. Captions on, in a non-English device language — this is the feature nothing else
-   in the category does, and it is invisible in a still unless you show it.
-6. A downloaded video playing with the device offline.
+**What 1.2 ships with.** Two subjects on each device: the landing page, and the
+public concert (*Baroque Concert, December 13*) paused at **37:57**, with the
+singer standing in front of the orchestra. The concert is shot four ways: portrait
+with the controls up, then landscape with the controls up, with them hidden, and
+pinched to fill the screen. The player draws on white, so a 16:9 video leaves white
+bars around itself on any screen of another shape. The pinched landscape shot is
+the one without them, and with the landing page it leads the set.
 
-Shoot them from the **demo account**, not a member account. A screenshot of the full
-member catalogue advertises a feed no new user can reach, and the reviewer comparing
-screenshots to what the demo account sees is a metadata rejection waiting to happen.
+The concert is the screen a new user reaches without an account, which settles the
+accuracy question in [section 7](#23--accurate-metadata). Never shoot the member
+catalogue: it advertises a feed no new user can reach. Concerts never caption, so a
+captions screenshot has to come from the **demo account**, which also means the
+account holder signing in on the simulator. That and the rest of the TestFlight
+tour make a fuller set for a later version: the feed with a LIVE badge, the quality
+menu over the video, captions on in a non-English device language, and a download
+playing offline.
+
+**Reshooting.** The files are in [`store-screenshots/ios/`](../store-screenshots/ios/).
+They were taken on simulators, from a Debug build:
+
+1. Build with the README's iOS commands and install on **iPhone 17 Pro** (6.3",
+   1206 × 2622) and **iPad Air 13-inch (M4)** (2048 × 2732).
+2. Fake Apple's status bar on each device:
+   `xcrun simctl status_bar <udid> override --time 9:41 --batteryState discharging --batteryLevel 100 --wifiBars 3 --cellularBars 4`.
+   Use `discharging`, not `charged`, because `charged` draws a charging bolt.
+3. To reach a timestamp, pause first, then tap the seek bar: a tap jumps straight to
+   the spot, while a drag loses its first few points to touch slop. A tap can't pick
+   an exact second (taps a fraction of a point apart landed two seconds apart), so
+   stop short of the mark, then play briefly and pause until the clock reads it.
+4. Capture with `xcrun simctl io <udid> screenshot --type=png <file>`, which writes
+   the device's native resolution without the Dynamic Island cutout.
+5. Convert every file before uploading:
+   `sips -s format jpeg -s formatOptions 95 <file>.png --out <file>.jpg`.
+   `simctl` writes PNGs with an alpha channel, and App Store Connect rejects
+   screenshots that have one.
+
+**Header asset.** The *Header and Search Results* tab takes one image at 5244 × 2950
+or 3840 × 1646. It is designed artwork, not a screenshot, and 1.2 has none.
 
 **App previews** (video) are optional. Skip them for the first release; a
 30-second capture of the resize matrix and jump-to-live is a good later addition.
@@ -475,7 +504,8 @@ or around the app.
 ### 2.3 — Accurate metadata
 
 The screenshots must be of this app, showing what a new user can actually reach.
-Shoot them from the demo account (section 3).
+Shoot them from the public concerts or the demo account, never from a member
+account (section 3).
 
 ---
 
@@ -492,7 +522,8 @@ Shoot them from the demo account (section 3).
 - [ ] Sign out, then sign back in as the demo account: the feed must rebuild rather
       than reappear, and the gate must not restore the session it just erased
 - [ ] Background audio and PiP confirmed working on the exact build being submitted
-- [ ] Screenshots captured from the demo account, both required sizes
+- [ ] Screenshots uploaded for both required sets, iPhone 6.3" and iPad 13", as
+      JPEGs (no alpha), from the concerts or the demo account
 - [ ] Privacy Policy URL resolves: <https://ber4444.github.io/kmp-videos/privacy/>
 - [ ] Support URL resolves
 - [ ] Age-rating "depends on the catalogue" rows answered by someone who has watched it
