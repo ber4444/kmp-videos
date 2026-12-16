@@ -65,7 +65,7 @@ cd iosApp && xcodegen generate                                # open ICSApp.xcod
 ```
 
 [CLAUDE.md](CLAUDE.md#commands) lists every build and test command and what CI runs.
-[docs/building.md](docs/building.md) covers release signing, store builds and Codemagic.
+[docs/building.md](docs/building.md) covers release signing and the store builds.
 
 ## Modules
 
@@ -87,7 +87,7 @@ cd iosApp && xcodegen generate                                # open ICSApp.xcod
 - [ADR 0001: cloud streaming ASR for live captions](docs/adr/0001-cloud-streaming-asr-for-live-captions.md)
 - Caption evals: [harness and methodology](eval/README.md), [current scorecard](eval/snapshots/v5/scorecard.md), [2026 vendor refresh](eval/VENDOR_REFRESH_2026.md) and [its measurements](eval/VENDOR_REFRESH_RESULTS_2026.md), [native ASR helpers](eval/native/README.md)
 - Plans: [live captions](docs/live-captions-plan.md), [CarPlay](docs/carplay-plan.md). Open work is tracked in [issues](https://github.com/ber4444/kmp-videos/issues)
-- CI and releases: [`build.yml`](.github/workflows/build.yml), [`codeql.yml`](.github/workflows/codeql.yml), [`codemagic.yaml`](codemagic.yaml)
+- CI and releases: [`build.yml`](.github/workflows/build.yml), [`codeql.yml`](.github/workflows/codeql.yml), [`app-release.yml`](.github/workflows/app-release.yml) (weekly store release)
 
 ## Privacy
 

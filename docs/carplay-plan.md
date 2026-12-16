@@ -49,7 +49,7 @@ through Now Playing otherwise. Play/pause/seek come from the dash and steering w
    lead time and needs no code.
 3. **Manual signing.** CarPlay needs a manually specified provisioning profile from an
    App ID with the CarPlay capability. With automatic signing, "iOS doesn't install the
-   app in CarPlay". This touches `codemagic.yaml`'s `ios-release` signing (see Phase 7).
+   app in CarPlay". This touches `ios-testflight.yml`'s signing (see Phase 7).
 
 Code for Phases 1–3 can be written and unit-tested without either. It also fixes things
 iOS lacks today (lock-screen controls, playback that outlives the player screen).
@@ -197,9 +197,9 @@ gets the app's frames, and this is the main unknown in the plan.
 
 ## Phase 7 — Release
 
-- [ ] 7.1 Codemagic `ios-release`: sign with the manual CarPlay profile. Codemagic's App
-  Store Connect integration should be able to fetch it once the App ID has the
-  capability; confirm in the first run. Bump
+- [ ] 7.1 `ios-testflight.yml`: sign with the manual CarPlay profile. Its
+  `app-store-connect fetch-signing-files` step should be able to fetch it once the App ID
+  has the capability; confirm in the first run. Bump
   no version by hand; the release tag sets it, as CLAUDE.md says.
 - [ ] 7.2 App Review notes (`docs/testflight-review-notes.md`): how to reach content
   without a Discord account (the public concerts), and that video in CarPlay relies on

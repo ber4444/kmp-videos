@@ -79,81 +79,74 @@ adds a step: Compose resources are assembled by the framework link and copied by
 `AVPlayerBridge.m` is compiled to bitcode and injected into the cinterop klib. [CLAUDE.md](../CLAUDE.md)
 explains both.
 
-## Codemagic
+## Store releases on GitHub Actions
 
-Store builds run on [Codemagic](https://codemagic.io/) from [`codemagic.yaml`](../codemagic.yaml):
+Store builds run on GitHub Actions, as in compose-multiplatform-chess. Codemagic is no longer used.
 
-| Workflow | Builds | Ships to | Runs |
-| --- | --- | --- | --- |
-| `android-release` | `:androidApp:bundleRelease`, signed with the Play upload key | Google Play, `internal` track (`GOOGLE_PLAY_TRACK` changes it) | Weekly |
-| `ios-release` | Release framework, `xcodegen`, archive, IPA | TestFlight, *Internal Testing* group | Weekly |
+| Workflow | What it does | Where or when |
+| --- | --- | --- |
+| [`app-release.yml`](../.github/workflows/app-release.yml) | Picks the version, calls the two below, tags the release | Mondays 06:23 UTC (Sunday 22:23 in California), or *Run workflow* |
+| [`android-play-internal.yml`](../.github/workflows/android-play-internal.yml) | `:androidApp:bundleRelease`, signed with the Play upload key | Google Play, `internal` track, as a completed release |
+| [`ios-testflight.yml`](../.github/workflows/ios-testflight.yml) | Release framework, `xcodegen`, archive, IPA | TestFlight, *Internal Testing* group |
 
-Codemagic has no schedule syntax in the YAML, so the weekly runs are set in the dashboard's
-*Scheduled builds* tab: one schedule per workflow, branch `main`, a weekday and a UTC time. Both
-currently run Sundays at 22:00 PST (06:00 UTC Monday). Merging to `main` doesn't ship anything; to
-release between weekly runs, use *Start new build* on the workflow. Neither workflow has a push
-trigger, and the app has no Codemagic webhook, which a push trigger would also need.
+Merging to `main` doesn't ship anything. To release between weekly runs, run *App release* from the
+Actions tab. A scheduled run on a commit that is already tagged ships nothing. The two store
+workflows can also be run on their own: they reuse the newest tag's version, with a new build number,
+and make no tag. Each store workflow gets a build-only run (nothing uploaded) on a pull request that
+changes it, and *App release* plans the version on a pull request that changes it or
+`tools/release/`.
 
-Neither workflow needs a version bump between runs. Each asks its store for the highest build number
-it holds and ships that plus one: Android through `-PversionCode=` (the value in
-`androidApp/build.gradle.kts` is only the floor for local builds), iOS through
-`CURRENT_PROJECT_VERSION`, which `project.yml` wires into `CFBundleVersion`.
+### Version names, build numbers and GitHub releases
 
-### Version names, tags and GitHub releases
-
-The user-visible version name comes from the release tags, as in compose-multiplatform-chess. Each
-workflow's *Pick the version name* step takes the newest `vMAJOR.MINOR.PATCH` tag and bumps its minor
-part (`tools/release/app_version.py`). Before the first tag it starts from `8.1.4`, the version Google
-Play had, so the first tagged release is `8.2.0` on both stores (the App Store's `1.2` is left behind,
-and from then on both stores show the same version). The version reaches:
+The user-visible version name comes from the release tags. *App release* takes the newest
+`vMAJOR.MINOR.PATCH` tag and bumps its minor part (`tools/release/app_version.py`; *Run workflow*
+offers `patch` and `major` too). Before the first tag it starts from `8.1.4`, the version Google Play
+had, so the first tagged release is `8.2.0` on both stores (the App Store's `1.2` is left behind, and
+from then on both stores show the same version). The version reaches:
 
 - **Android** `versionName`, through `-PappVersionName` (local default `appVersionName` in
   `gradle.properties`).
 - **iOS** `MARKETING_VERSION` (`CFBundleShortVersionString`), through the archive's xcargs (local
   default in `project.yml`).
 
-The last build step of each workflow, *Tag the release on GitHub*
-(`tools/release/github_release.py`), tags the commit `v<version>` and records the store's build number
-on that [GitHub release](https://github.com/ber4444/kmp-videos/releases), with GitHub's generated notes
-listing the pull requests merged since the previous release.
+Build numbers need no bump either. Each store workflow asks its store for the highest build number it
+holds and ships that plus one: Android through `-PversionCode=` (the value in
+`androidApp/build.gradle.kts` is only the floor for local builds), iOS through
+`CURRENT_PROJECT_VERSION`, which `project.yml` wires into `CFBundleVersion`.
 
-- **One version for both stores.** The two workflows run separately, on the same Sunday commit. If the
-  newest tag already points at the commit being built, a workflow reuses that version instead of
-  bumping, so whichever tags first, the other ships the same version and adds its row to the same
-  release. A rerun on a tagged commit reuses its version too.
-- **A different bump.** On *Start new build*, set the environment variable `APP_VERSION_BUMP` to
-  `patch` or `major` (the default is `minor`).
-- **The tag means built, not accepted.** Codemagic doesn't say whether its publishing steps run before
-  or after custom scripts, so the tag is made once the bundle or IPA is built and signed, just before
-  the upload. If the upload then fails, rerun the workflow on the same commit: it reuses the version.
-- **No token, no tag.** Without `GITHUB_TOKEN` the step only prints a warning and the upload goes
-  ahead; the next build then picks the same version name again.
-- **Nothing new still ships.** Unlike the chess app's GitHub Actions release, a scheduled run on a
-  commit that is already tagged rebuilds that version with a new build number, as the weekly builds
-  did before tags.
-- **Local builds** report `appVersionName` from `gradle.properties` and `MARKETING_VERSION` from
-  `project.yml` (both `8.1.4`). Neither is bumped by hand.
+Once at least one store accepted its upload, *App release* tags the commit `v<version>` and publishes
+a [GitHub release](https://github.com/ber4444/kmp-videos/releases) with a row per store (build number
+and result) and GitHub's generated notes since the previous release. If both uploads fail, nothing is
+tagged and the next run retries the same version name. Local builds report `8.1.4` from
+`gradle.properties` and `project.yml`; neither is bumped by hand.
 
-The workflows depend on this dashboard-side configuration:
+### One-time setup
 
-- **App Store Connect API key**, linked as an integration named "Apollo Videos". It also looks up the
-  next build number. The app's numeric Apple ID is resolved from the bundle id, or set `APP_APPLE_ID`
-  in `app_secrets` to skip that.
-- **Environment group `app_secrets`**: `SONIOX_TOKEN_URL` and `DISCORD_CLIENT_ID`. Both workflows
-  refuse to build without `DISCORD_CLIENT_ID`, because an empty value ships with the Apollo gate
-  disabled. Provider keys, stream hosts and the guild id don't belong here: these values ship in
-  `Info.plist` and `BuildConfig` in cleartext, so they are `fly secrets` on `:server`.
-- **Environment group `google_play`**: `GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS` (marked *Secret*),
-  the JSON key of a Play Console service account with release permission on the app. Play requires an
-  app's very first bundle to be uploaded by hand; after that the workflow publishes on its own.
-- **Environment group `github_release`**: `GITHUB_TOKEN` (marked *Secret*), a fine-grained GitHub
-  personal access token for `ber4444/kmp-videos` only, with *Contents: Read and write*. It creates the
-  release tags and GitHub releases. Without it the builds still ship, untagged.
-- **Android keystore**: the Play upload keystore, uploaded under *Team settings → Code signing
-  identities → Android* with the reference name `ics` (`android_signing` in `codemagic.yaml`). The
-  workflow writes it into `~/key.properties`, the same file a developer machine uses.
+In the repository's *Settings → Secrets and variables → Actions*:
 
-iOS signing is automatic: the workflow calls `app-store-connect fetch-signing-files` on every build.
+| Name | Kind | What it is |
+| --- | --- | --- |
+| `ANDROID_UPLOAD_KEYSTORE_BASE64` | Secret | The Play upload keystore (Codemagic's `ics`), base64-encoded: `base64 -i upload.keystore` |
+| `ANDROID_UPLOAD_KEYSTORE_PASSWORD`, `ANDROID_UPLOAD_KEY_ALIAS`, `ANDROID_UPLOAD_KEY_PASSWORD` | Secrets | Its passwords and alias, as in `~/key.properties` |
+| `GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS` | Secret | The JSON key of a Play Console service account that can release to Internal testing for this app |
+| `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_KEY_IDENTIFIER`, `APP_STORE_CONNECT_PRIVATE_KEY` | Secrets | An App Store Connect API key with the *App Manager* role (the `.p8` file's contents for the private key) |
+| `IOS_CERTIFICATE_PRIVATE_KEY` | Secret | An RSA private key for the Apple Distribution certificate (below) |
+| `DISCORD_CLIENT_ID` | Variable | Required for an upload: an empty value ships with the Apollo gate disabled |
+| `SONIOX_TOKEN_URL` | Variable | Optional |
+
+`DISCORD_CLIENT_ID` and `SONIOX_TOKEN_URL` are variables, not secrets, because they ship in
+`Info.plist` and `BuildConfig` in cleartext. Provider keys, stream hosts and the guild id don't belong
+here: they are `fly secrets` on `:server`.
+
+iOS signing is automatic: the workflow calls `app-store-connect fetch-signing-files --create` on every
+build. Codemagic's distribution certificate belongs to a private key only Codemagic holds, so the
+first run creates a new Apple Distribution certificate for `IOS_CERTIFICATE_PRIVATE_KEY` (Apple caps
+the number per team). If compose-multiplatform-chess is on the same Apple team, its
+`MAC_CERTIFICATE_PRIVATE_KEY` value can be reused here, so both apps share its certificate. Otherwise
+make a new key with `openssl genrsa 2048`.
+
+Once the first *App release* run has uploaded, turn off the two Codemagic schedules in its
+dashboard's *Scheduled builds* tab, so the weekly builds don't run twice.
 
 ## Web
 
