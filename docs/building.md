@@ -97,8 +97,42 @@ trigger, and the app has no Codemagic webhook, which a push trigger would also n
 Neither workflow needs a version bump between runs. Each asks its store for the highest build number
 it holds and ships that plus one: Android through `-PversionCode=` (the value in
 `androidApp/build.gradle.kts` is only the floor for local builds), iOS through
-`CURRENT_PROJECT_VERSION`, which `project.yml` wires into `CFBundleVersion`. The user-visible versions
-(`versionName`, `MARKETING_VERSION`) are still bumped by hand.
+`CURRENT_PROJECT_VERSION`, which `project.yml` wires into `CFBundleVersion`.
+
+### Version names, tags and GitHub releases
+
+The user-visible version name comes from the release tags, as in compose-multiplatform-chess. Each
+workflow's *Pick the version name* step takes the newest `vMAJOR.MINOR.PATCH` tag and bumps its minor
+part (`tools/release/app_version.py`). Before the first tag it starts from `8.1.4`, the version Google
+Play had, so the first tagged release is `8.2.0` on both stores (the App Store's `1.2` is left behind,
+and from then on both stores show the same version). The version reaches:
+
+- **Android** `versionName`, through `-PappVersionName` (local default `appVersionName` in
+  `gradle.properties`).
+- **iOS** `MARKETING_VERSION` (`CFBundleShortVersionString`), through the archive's xcargs (local
+  default in `project.yml`).
+
+The last build step of each workflow, *Tag the release on GitHub*
+(`tools/release/github_release.py`), tags the commit `v<version>` and records the store's build number
+on that [GitHub release](https://github.com/ber4444/kmp-videos/releases), with GitHub's generated notes
+listing the pull requests merged since the previous release.
+
+- **One version for both stores.** The two workflows run separately, on the same Sunday commit. If the
+  newest tag already points at the commit being built, a workflow reuses that version instead of
+  bumping, so whichever tags first, the other ships the same version and adds its row to the same
+  release. A rerun on a tagged commit reuses its version too.
+- **A different bump.** On *Start new build*, set the environment variable `APP_VERSION_BUMP` to
+  `patch` or `major` (the default is `minor`).
+- **The tag means built, not accepted.** Codemagic doesn't say whether its publishing steps run before
+  or after custom scripts, so the tag is made once the bundle or IPA is built and signed, just before
+  the upload. If the upload then fails, rerun the workflow on the same commit: it reuses the version.
+- **No token, no tag.** Without `GITHUB_TOKEN` the step only prints a warning and the upload goes
+  ahead; the next build then picks the same version name again.
+- **Nothing new still ships.** Unlike the chess app's GitHub Actions release, a scheduled run on a
+  commit that is already tagged rebuilds that version with a new build number, as the weekly builds
+  did before tags.
+- **Local builds** report `appVersionName` from `gradle.properties` and `MARKETING_VERSION` from
+  `project.yml` (both `8.1.4`). Neither is bumped by hand.
 
 The workflows depend on this dashboard-side configuration:
 
@@ -112,6 +146,9 @@ The workflows depend on this dashboard-side configuration:
 - **Environment group `google_play`**: `GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS` (marked *Secret*),
   the JSON key of a Play Console service account with release permission on the app. Play requires an
   app's very first bundle to be uploaded by hand; after that the workflow publishes on its own.
+- **Environment group `github_release`**: `GITHUB_TOKEN` (marked *Secret*), a fine-grained GitHub
+  personal access token for `ber4444/kmp-videos` only, with *Contents: Read and write*. It creates the
+  release tags and GitHub releases. Without it the builds still ship, untagged.
 - **Android keystore**: the Play upload keystore, uploaded under *Team settings → Code signing
   identities → Android* with the reference name `ics` (`android_signing` in `codemagic.yaml`). The
   workflow writes it into `~/key.properties`, the same file a developer machine uses.

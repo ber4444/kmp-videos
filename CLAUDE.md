@@ -59,8 +59,11 @@ Store builds are not in GitHub Actions: `codemagic.yaml` holds an
 workflow, each scheduled weekly from the Codemagic dashboard (Sundays 22:00 PST)
 and otherwise started by hand; merging to `main` ships nothing. Both look up the next
 build number from the store at build time, so don't bump `versionCode` or
-`CURRENT_PROJECT_VERSION` for them; bump only the user-visible `versionName` /
-`MARKETING_VERSION`. The "Codemagic" section of `docs/building.md` lists the
+`CURRENT_PROJECT_VERSION` for them. Don't bump the version name either: both
+workflows take it from the newest `vMAJOR.MINOR.PATCH` tag, bump its minor part
+(`tools/release/app_version.py`), pass it as `-PappVersionName` / `MARKETING_VERSION`,
+and tag the commit once the build is signed (`tools/release/github_release.py`).
+The "Codemagic" section of `docs/building.md` explains the tags and lists the
 dashboard-side pieces (variable groups, keystore reference, ASC integration).
 
 The Robolectric suites live in `composeApp/src/androidHostTest`. CI runs on Linux,

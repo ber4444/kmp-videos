@@ -15,9 +15,18 @@
 # Neither workflow bumps a version by hand. Each asks its store for the highest
 # build number it already has and ships that + 1, so a scheduled build never
 # collides with the previous week's and nothing in the repo needs editing
-# between releases. The user-visible version strings (versionName in
-# androidApp/build.gradle.kts, MARKETING_VERSION in iosApp/project.yml) are
-# still bumped by hand when a release deserves a new one.
+# between releases.
+#
+# The user-visible version name comes from the release tags (vMAJOR.MINOR.PATCH),
+# as in compose-multiplatform-chess: each workflow bumps the minor part of the
+# newest tag (tools/release/app_version.py; 8.1.4 before the first tag, so the
+# first tagged release is 8.2.0), builds with it (Android versionName through
+# -PappVersionName, iOS MARKETING_VERSION through the archive's xcargs), and as
+# its last build step tags the commit v<version> and records its build on that
+# GitHub release (tools/release/github_release.py). Both workflows run on the
+# same commit on Sundays; whichever tags first, the other finds the tag on its
+# commit and reuses the same version, so both stores get one version name.
+# Set APP_VERSION_BUMP=patch or major on "Start new build" for another bump.
 
 definitions:
   # Shared by both workflows. The app reads these out of the binary at runtime
@@ -37,6 +46,26 @@ definitions:
       DISCORD_CLIENT_ID=${DISCORD_CLIENT_ID}
       EOF
 
+  # The release's version name, from the vMAJOR.MINOR.PATCH tags: the newest
+  # tag's version if it already points at this commit (the other store's
+  # workflow, or an earlier run, tagged it), otherwise the next one. See
+  # tools/release/app_version.py.
+  pick_version: &pick_version
+    name: Pick the version name
+    script: |
+      set -euo pipefail
+      head="${CM_COMMIT:-$(git rev-parse HEAD)}"
+      tags="$(mktemp)"
+      git ls-remote --tags origin 'refs/tags/v*' > "$tags" \
+        || git ls-remote --tags https://github.com/ber4444/kmp-videos 'refs/tags/v*' > "$tags"
+      version=$(python3 tools/release/app_version.py release --head "$head" --bump "${APP_VERSION_BUMP:-minor}" < "$tags")
+      if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "Version name must be MAJOR.MINOR.PATCH, got '$version'" >&2
+        exit 1
+      fi
+      echo "Version name: $version (commit ${head:0:8}, newest tag: $(python3 tools/release/app_version.py previous < "$tags"))"
+      echo "APP_VERSION_NAME=$version" >> "$CM_ENV"
+
 workflows:
   android-release:
     name: Android Release → Google Play
@@ -48,6 +77,8 @@ workflows:
         - google_play                        # GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS (secret):
                                              # the JSON key of a Play Console service
                                              # account with release permission on the app.
+        - github_release                     # GITHUB_TOKEN (secret): tags the release; see
+                                             # tools/release/github_release.py.
       # The Play upload keystore, uploaded once under Team settings → Code
       # signing identities → Android with the reference name below. Codemagic
       # exposes it as CM_KEYSTORE_PATH / CM_KEYSTORE_PASSWORD / CM_KEY_ALIAS /
@@ -61,6 +92,8 @@ workflows:
       java: 21
     scripts:
       - *write_secrets
+
+      - *pick_version
 
       - name: Point Gradle at the upload keystore
         script: |
@@ -96,8 +129,21 @@ workflows:
           set -euo pipefail
           LATEST_VERSION_CODE=$(google-play get-latest-build-number --package-name "$PACKAGE_NAME")
           NEXT_VERSION_CODE=$((LATEST_VERSION_CODE + 1))
-          echo "Highest versionCode on Play: $LATEST_VERSION_CODE → building $NEXT_VERSION_CODE"
-          ./gradlew --no-daemon :androidApp:bundleRelease -PversionCode="$NEXT_VERSION_CODE"
+          echo "Highest versionCode on Play: $LATEST_VERSION_CODE → building $APP_VERSION_NAME ($NEXT_VERSION_CODE)"
+          ./gradlew --no-daemon :androidApp:bundleRelease \
+            -PversionCode="$NEXT_VERSION_CODE" -PappVersionName="$APP_VERSION_NAME"
+          echo "NEXT_VERSION_CODE=$NEXT_VERSION_CODE" >> "$CM_ENV"
+
+      # Last build step, so it runs only once the bundle is built and signed.
+      # It never fails the build; without GITHUB_TOKEN it only prints a warning.
+      - name: Tag the release on GitHub
+        script: |
+          python3 tools/release/github_release.py \
+            --version "$APP_VERSION_NAME" \
+            --commit "${CM_COMMIT:-$(git rev-parse HEAD)}" \
+            --store "Google Play" --track "$GOOGLE_PLAY_TRACK" \
+            --build "version code $NEXT_VERSION_CODE" \
+            --link "https://codemagic.io/app/$CM_PROJECT_ID/build/$CM_BUILD_ID"
 
     artifacts:
       - androidApp/build/outputs/bundle/release/*.aab
@@ -125,6 +171,8 @@ workflows:
         - app_secrets                        # SONIOX_TOKEN_URL, DISCORD_CLIENT_ID.
                                              # NOT SONIOX_API_KEY: it would land in
                                              # the IPA's Info.plist in cleartext.
+        - github_release                     # GITHUB_TOKEN (secret): tags the release; see
+                                             # tools/release/github_release.py.
       ios_signing:
         distribution_type: app_store
         bundle_identifier: com.livingpresence.inner.circle.squared
@@ -137,6 +185,9 @@ workflows:
       #    Gradle's generateIosSecretsXcconfig (a dependency of the framework link)
       #    writes the values into iosApp/Secrets.xcconfig → Info.plist.
       - *write_secrets
+
+      # 1b. The release's version name, shared with android-release.
+      - *pick_version
 
       # 2. Build the Kotlin/Native release framework for arm64 devices.
       #    This also compiles the AVPlayerBridge cinterop, injects its bitcode,
@@ -185,6 +236,8 @@ workflows:
           echo "NEXT_BUILD_NUMBER=$NEXT_BUILD_NUMBER" >> "$CM_ENV"
 
       # 6. Archive and export a Release build targeting the iphoneos SDK.
+      #    MARKETING_VERSION overrides project.yml's local default with the
+      #    release's version name (CFBundleShortVersionString).
       #    COMPILER_INDEX_STORE_ENABLE=NO is the flag's default, restated because
       #    passing --archive-xcargs replaces the default rather than adding to it.
       - name: Build and export IPA
@@ -196,7 +249,18 @@ workflows:
             --config Release \
             --archive-directory build/ios \
             --ipa-directory build/ios/ipa \
-            --archive-xcargs "CURRENT_PROJECT_VERSION=$NEXT_BUILD_NUMBER COMPILER_INDEX_STORE_ENABLE=NO"
+            --archive-xcargs "MARKETING_VERSION=$APP_VERSION_NAME CURRENT_PROJECT_VERSION=$NEXT_BUILD_NUMBER COMPILER_INDEX_STORE_ENABLE=NO"
+
+      # 7. Last build step, so it runs only once the IPA is built and signed.
+      #    It never fails the build; without GITHUB_TOKEN it only prints a warning.
+      - name: Tag the release on GitHub
+        script: |
+          python3 tools/release/github_release.py \
+            --version "$APP_VERSION_NAME" \
+            --commit "${CM_COMMIT:-$(git rev-parse HEAD)}" \
+            --store "App Store" --track "TestFlight: Internal Testing" \
+            --build "build $NEXT_BUILD_NUMBER" \
+            --link "https://codemagic.io/app/$CM_PROJECT_ID/build/$CM_BUILD_ID"
 
     artifacts:
       - build/ios/ipa/*.ipa

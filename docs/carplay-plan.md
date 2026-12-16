@@ -200,7 +200,7 @@ gets the app's frames, and this is the main unknown in the plan.
 - [ ] 7.1 Codemagic `ios-release`: sign with the manual CarPlay profile. Codemagic's App
   Store Connect integration should be able to fetch it once the App ID has the
   capability; confirm in the first run. Bump
-  only `MARKETING_VERSION`, as CLAUDE.md says.
+  no version by hand; the release tag sets it, as CLAUDE.md says.
 - [ ] 7.2 App Review notes (`docs/testflight-review-notes.md`): how to reach content
   without a Discord account (the public concerts), and that video in CarPlay relies on
   the system player and the vehicle's parked state.
