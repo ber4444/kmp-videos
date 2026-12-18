@@ -82,7 +82,7 @@ cd iosApp && xcodegen generate                                # open ICSApp.xcod
 ## Documentation
 
 - [Configuration](docs/configuration.md): `secrets.properties`, the feed's sources, the Discord application
-- [Building and releasing](docs/building.md), [App Store release notes](docs/app-store-release-notes.md), [TestFlight review notes](docs/testflight-review-notes.md)
+- [Building and releasing](docs/building.md), [App Store release notes](docs/app-store-release-notes.md), [TestFlight review notes](docs/testflight-review-notes.md), [Google Play screenshots](docs/google-play-screenshots.md)
 - [Android XR](docs/android-xr.md)
 - [ADR 0001: cloud streaming ASR for live captions](docs/adr/0001-cloud-streaming-asr-for-live-captions.md)
 - Caption evals: [harness and methodology](eval/README.md), [current scorecard](eval/snapshots/v5/scorecard.md), [2026 vendor refresh](eval/VENDOR_REFRESH_2026.md) and [its measurements](eval/VENDOR_REFRESH_RESULTS_2026.md), [native ASR helpers](eval/native/README.md)
