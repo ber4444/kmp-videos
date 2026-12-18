@@ -41,7 +41,7 @@ Read about it: [Live, translated captions on mobile video](https://medium.com/pr
 | :--- | :---: | :---: | :---: |
 | Live and translated captions (Soniox, keys minted by `:server`) | ✅ | ✅ | ✅ |
 | ABR ladder synthesis and viewport-aware ABR | ✅ | ✅ | ✅ |
-| Manual quality override (Auto, 720p, audio, …) | ✅ | ✅ | ✅ |
+| Manual quality override (Auto, 720p, audio, …) | ✅ | ❌ | ✅ |
 | Scrub frame previews | ✅ | ✅ | ✅ |
 | Live DVR (moving seek bar and jump-to-live) | ✅ | ✅ | ✅ |
 | Pillarboxing and orientation handling | ✅ | ✅ | ✅ |

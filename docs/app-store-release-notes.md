@@ -188,9 +188,9 @@ accuracy question in [section 7](#23--accurate-metadata). Never shoot the member
 catalogue: it advertises a feed no new user can reach. Concerts never caption, so a
 captions screenshot has to come from the **demo account**, which also means the
 account holder signing in on the simulator. That and the rest of the TestFlight
-tour make a fuller set for a later version: the feed with a LIVE badge, the quality
-menu over the video, captions on in a non-English device language, and a download
-playing offline.
+tour make a fuller set for a later version: the feed with a LIVE badge, captions on
+in a non-English device language, and a download playing offline. Leave out the
+quality menu: on iOS its actions do nothing yet (`QualityMenu` in `Platform.ios.kt`).
 
 **Reshooting.** The files are in [`store-screenshots/ios/`](../store-screenshots/ios/).
 They were taken on simulators, from a Debug build:
@@ -240,8 +240,7 @@ written for someone deciding whether to install rather than for a reviewer:
 >
 > **Playback that adapts to you.** Quality follows your connection *and* the size
 > the video is actually being drawn at, so a phone held upright never downloads a
-> stream sized for a television. You can override it at any time and pin a fixed
-> rendition, or drop to audio-only to save data.
+> stream sized for a television.
 >
 > **Live events you can rewind.** Pause a live event, scrub back through the
 > server's DVR window, and jump back to the live edge in one tap. The seek bar
@@ -263,8 +262,9 @@ written for someone deciding whether to install rather than for a reviewer:
 > to create. Nothing about you is collected or stored by the developer. The app is
 > open source, so every word of that can be checked against the code.
 >
-> Apollo Videos is for members of the Apollo Discord community. The app opens on a
-> sign-in screen, and access is granted by your Discord membership.
+> Anyone can watch the public concerts, with no account. The full event feed and
+> live captions are for members of the Apollo Discord community, who sign in with
+> Discord.
 
 **Keywords** (100 characters, comma-separated, no spaces — and never repeat the app
 name or the category name, which are already indexed):
@@ -369,7 +369,10 @@ release. Do not volunteer it; the accurate answer is the first one.
 
 ## 6. App Review Information
 
-**Sign-in required:** yes. Same demo Discord account as beta review — see
+**Sign-in required:** yes, although part of the app needs none. The public concerts
+play without an account, but the member feed and live captions are behind Discord
+sign-in, and App Review wants credentials for every part of an app that requires a
+login. Same demo Discord account as beta review — see
 [testflight-review-notes.md](testflight-review-notes.md#app-review-information--sign-in-required).
 The credentials are the account holder's to type into App Store Connect, and belong
 in neither repository nor chat.
@@ -379,10 +382,12 @@ this is where a rejection arrives.
 
 **Notes** (copy-paste):
 
-> **Signing in.** Access is limited to members of the Apollo Discord community, so
-> the app opens on a sign-in screen. Tap **Connect to Discord**; the app opens
-> Discord's authorization page **in Safari**, where you sign in with the demo account
-> supplied above and approve the prompt. You are returned to the app automatically.
+> **Two ways in.** The app opens on a landing page with two buttons. **Concerts**
+> plays the public concert recordings with no account at all. **Connect to Discord**
+> is for members of the Apollo Discord community, and unlocks the event feed and live
+> captions: the app opens Discord's authorization page **in Safari**, where you sign
+> in with the demo account supplied above and approve the prompt. You are returned
+> to the app automatically.
 > If the Discord app happens to be installed on the review device, the link may open
 > there instead — signing in inside the Discord app works the same way.
 >
@@ -399,7 +404,8 @@ this is where a rejection arrives.
 > Audio continues, and Picture in Picture picks up the video. This is core to the
 > app — events run for hours and are commonly listened to rather than watched.
 >
-> **Captions.** Switch CC on during playback, then seek to **2:34**. The demo video
+> **Captions.** Signed in with the demo account (the public concerts are not
+> captioned), switch CC on during playback, then seek to **2:34**. The demo video
 > is silent until then, so captions turned on earlier correctly show nothing; text
 > appears once the speech starts, written in the device's language. Set the device
 > to a non-English language to see the in-band translation.
@@ -424,8 +430,9 @@ audio is the cheapest insurance against a reviewer who cannot get past the gate.
 
 ### 4.8 — Login Services
 
-**The real risk on this app.** Discord is the only way in, and there is no Sign in
-with Apple.
+**The real risk on this app.** Discord is the only sign-in, and there is no Sign in
+with Apple. The public concerts need no sign-in at all; the member feed and live
+captions do.
 
 The prepared answer: Apollo Videos is a client for a specific third-party service,
 and the user signs in to their own Discord account to reach content that lives
@@ -444,8 +451,9 @@ patch.
 
 ### 2.1 — App Completeness (the demo account)
 
-A reviewer who cannot get past the gate rejects the build, and this gate fails
-closed on purpose. Before submitting, verify on a real device that the demo account
+A reviewer who cannot get past the gate can still play the public concerts, but not
+the captions the listing advertises, and rejects the build. The gate fails closed on
+purpose. Before submitting, verify on a real device that the demo account
 still gets in: the reviewer's Discord **snowflake** must be in `TEST_USER_IDS` and
 `DEMO_VIDEOS_URL` must be set, or the account is refused with `403` — a
 half-applied config refuses rather than falling through to the membership check

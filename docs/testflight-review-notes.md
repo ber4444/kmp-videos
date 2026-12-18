@@ -26,8 +26,9 @@ exemption exists (see [server/README.md](../server/README.md#feed-policy)).
 > background and in Picture in Picture, and video can be filled, fitted or zoomed and
 > rotated to fullscreen.
 >
-> Access is limited to members of the Apollo Discord community, so the app opens on a
-> sign-in screen. Reviewers should use the demo account below.
+> The public concerts play without an account. The event feed and live captions are
+> limited to members of the Apollo Discord community, who sign in with Discord;
+> reviewers should use the demo account below.
 
 *(Roughly 1,100 characters. App Store Connect allows 4,000.)*
 
@@ -39,8 +40,8 @@ exemption exists (see [server/README.md](../server/README.md#feed-policy)).
 >
 > 1. **Feed** — the gallery lists the demo videos with their durations and, for a
 >    live event, a LIVE badge.
-> 2. **Playback** — tap a video. Check the controls auto-hide, scrubbing shows a
->    frame preview, and the quality menu offers Auto plus fixed renditions.
+> 2. **Playback** — tap a video. Check the controls auto-hide and scrubbing shows a
+>    frame preview.
 > 3. **Rotation and resize** — rotate to fullscreen; cycle fit / fill / zoom.
 > 4. **Background and PiP** — swipe up mid-playback; audio should continue, and
 >    Picture in Picture should pick up the video.
