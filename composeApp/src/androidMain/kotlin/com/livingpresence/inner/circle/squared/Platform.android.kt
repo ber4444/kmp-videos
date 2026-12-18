@@ -3,6 +3,9 @@ package com.livingpresence.inner.circle.squared
 import android.app.Activity
 import android.graphics.Bitmap
 import android.util.Log
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.painter.Painter
 import com.livingpresence.inner.circle.squared.transcription.TranscriptionProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -957,3 +960,18 @@ private fun nextPortraitResizeMode(mode: ResizeMode): ResizeMode = when (mode) {
 
 
 internal actual val showsAppLinks: Boolean = false
+
+/** The badges' artwork sizes: Apple's SVG viewport and Google's PNG in pixels. */
+private val AppStoreBadgeSize = Size(119.66407f, 40f)
+private val GooglePlayBadgeSize = Size(811f, 241f)
+
+@Composable
+internal actual fun appStoreBadgePainter(): Painter = remember { BlankPainter(AppStoreBadgeSize) }
+
+@Composable
+internal actual fun googlePlayBadgePainter(): Painter = remember { BlankPainter(GooglePlayBadgeSize) }
+
+/** Draws nothing at [intrinsicSize]: a stand-in for a badge Android never shows. */
+private class BlankPainter(override val intrinsicSize: Size) : Painter() {
+    override fun DrawScope.onDraw() = Unit
+}
