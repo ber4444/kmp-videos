@@ -189,8 +189,9 @@ catalogue: it advertises a feed no new user can reach. Concerts never caption, s
 captions screenshot has to come from the **demo account**, which also means the
 account holder signing in on the simulator. That and the rest of the TestFlight
 tour make a fuller set for a later version: the feed with a LIVE badge, captions on
-in a non-English device language, and a download playing offline. Leave out the
-quality menu: on iOS its actions do nothing yet (`QualityMenu` in `Platform.ios.kt`).
+in a non-English device language, and a download playing offline. There is no
+quality menu to show: the player hasn't drawn one on any platform since #67
+(`PlayerTopRightControls` ignores its `qualityMenu` slot).
 
 **Reshooting.** The files are in [`store-screenshots/ios/`](../store-screenshots/ios/).
 They were taken on simulators, from a Debug build:

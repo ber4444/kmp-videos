@@ -30,7 +30,8 @@ Read about it: [Live, translated captions on mobile video](https://medium.com/pr
 - **Offline downloads** of recorded events (WorkManager on Android, `AVAssetDownloadURLSession` on
   iOS), in a cache shared with playback.
 - **Presentation.** Light and dark themes, fit, fill and zoom for horizontal and vertical (9:16)
-  video, rotate-to-fullscreen, a stats overlay and a quality menu.
+  video, and rotate-to-fullscreen. The player shows no manual quality menu or stats overlay;
+  both left the controls in #67 (see `PlayerTopRightControls`).
 - **Background audio and picture-in-picture.** Background playback drops to the audio-only tier.
 - **Android Auto**, as an audio app: the feed and the phone's downloads, audio only.
 - **Android XR**: a spatial player in Full Space ([docs/android-xr.md](docs/android-xr.md)).
@@ -40,8 +41,7 @@ Read about it: [Live, translated captions on mobile video](https://medium.com/pr
 | Feature | Android | iOS | Web (Wasm) |
 | :--- | :---: | :---: | :---: |
 | Live and translated captions (Soniox, keys minted by `:server`) | ✅ | ✅ | ✅ |
-| ABR ladder synthesis and viewport-aware ABR | ✅ | ✅ | ✅ |
-| Manual quality override (Auto, 720p, audio, …) | ✅ | ❌ | ✅ |
+| ABR ladder synthesis and viewport-aware ABR | ✅ | ❌ | ✅ |
 | Scrub frame previews | ✅ | ✅ | ✅ |
 | Live DVR (moving seek bar and jump-to-live) | ✅ | ✅ | ✅ |
 | Pillarboxing and orientation handling | ✅ | ✅ | ✅ |
