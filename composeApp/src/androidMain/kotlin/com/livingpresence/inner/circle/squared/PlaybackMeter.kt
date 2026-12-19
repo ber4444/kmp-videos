@@ -205,7 +205,7 @@ internal object PlaybackMeter {
  * is not one: [StallWatch] counts none until the player plays again.
  */
 @UnstableApi
-private class StallLog(private val player: Player) : AnalyticsListener {
+private class StallLog(private val player: ExoPlayer) : AnalyticsListener {
     private val watch = StallWatch()
 
     override fun onIsPlayingChanged(eventTime: AnalyticsListener.EventTime, isPlaying: Boolean) {

@@ -88,11 +88,11 @@ class PlaybackMeterTest {
 
         assertTrue(watch.buffering(nowMs = 10_000))
         assertFalse(watch.buffering(nowMs = 10_500), "the same stall started twice")
-        assertEquals(8_100, watch.ended(nowMs = 18_100, restart = false))
+        assertEquals(8_100L, watch.ended(nowMs = 18_100, restart = false))
         assertNull(watch.ended(nowMs = 19_000, restart = false), "a stall ended twice")
 
         assertTrue(watch.buffering(nowMs = 30_000), "a second stall on the same item")
-        assertEquals(1_700, watch.ended(nowMs = 31_700, restart = false))
+        assertEquals(1_700L, watch.ended(nowMs = 31_700, restart = false))
     }
 
     @Test
@@ -109,7 +109,7 @@ class PlaybackMeterTest {
 
         assertTrue(watch.buffering(nowMs = 10_000))
         // A seek mid-stall ends the freeze where the seek was.
-        assertEquals(500, watch.ended(nowMs = 10_500, restart = true))
+        assertEquals(500L, watch.ended(nowMs = 10_500, restart = true))
         assertFalse(watch.buffering(nowMs = 10_600), "the seek's own wait counted as a stall")
 
         watch.playing()
@@ -122,7 +122,7 @@ class PlaybackMeterTest {
         watch.playing()
 
         assertTrue(watch.buffering(nowMs = 10_000))
-        assertEquals(2_000, watch.ended(nowMs = 12_000, restart = false))
+        assertEquals(2_000L, watch.ended(nowMs = 12_000, restart = false))
         assertTrue(watch.buffering(nowMs = 15_000), "play pressed again while it still waits")
     }
 
