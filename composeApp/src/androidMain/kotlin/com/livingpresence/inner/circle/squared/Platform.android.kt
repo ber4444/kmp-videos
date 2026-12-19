@@ -406,13 +406,19 @@ private fun ExoPlayerScreen(
     BackgroundAudioPolicy(result = resolvedItem, sourceUrl = url, reloadToken = reloadToken)
 
     val playbackError = rememberErrorState(player).error
+    val linkLost by LostLink.isLost.collectAsState()
+    val linkNotice = if (linkLost && state.isBuffering && state.canPause && playbackError == null) {
+        SlowLinkNotice.RECONNECTING
+    } else {
+        SlowLinkNotice.NONE
+    }
 
     // One control surface for both layouts: drawn over the video on a flat screen,
     // and in an Orbiter under the video panel in Android XR's Full Space.
     val controlsOverlay: @Composable (Modifier) -> Unit = { modifier ->
         PlayerControlsOverlay(
             modifier = modifier,
-            isPlaying = state.isPlaying,
+            isPlaying = state.canPause,
             durationMs = state.duration,
             positionMs = state.currentPosition,
             isLive = state.isLive,
@@ -434,7 +440,7 @@ private fun ExoPlayerScreen(
                 isScrubbing = false
             },
             onPlayPauseToggle = {
-                if (state.isPlaying) player.pause() else player.play()
+                if (state.canPause) player.pause() else player.play()
             },
             onJumpToLive = {
                 player.seekToDefaultPosition()
@@ -516,6 +522,7 @@ private fun ExoPlayerScreen(
                     if (!state.firstFrameRendered && playbackError == null) {
                         CircularProgressIndicator(color = Color.White)
                     }
+                    SlowConnectionNotice(linkNotice)
                     // The scrub preview sits on the video's bottom edge, just above the
                     // slider in the Orbiter. The Orbiter spans the panel's width from its
                     // left edge, so the thumb's x in the Orbiter is also its x here.
@@ -640,6 +647,8 @@ private fun ExoPlayerScreen(
                         color = Color.White,
                     )
                 }
+
+                SlowConnectionNotice(linkNotice, modifier = Modifier.align(Alignment.Center))
 
                 AnimatedVisibility(
                     visible = showVideoControls,

@@ -35,6 +35,14 @@ internal class PlayerState {
         internal set
     var isBuffering by mutableStateOf(false)
         internal set
+
+    /**
+     * Whether the button pauses: playing, or waiting for media with play pressed. A wait for
+     * a lost connection can be long ([LostLinkPolicy]), and the viewer must be able to call
+     * it off.
+     */
+    var canPause by mutableStateOf(false)
+        internal set
     var videoSize by mutableStateOf(VideoSize.UNKNOWN)
         internal set
 
@@ -56,6 +64,7 @@ internal class PlayerState {
                 isLive = player.isCurrentMediaItemLive
                 isPlaying = player.isPlaying
                 isBuffering = player.playbackState == Player.STATE_BUFFERING
+                canPause = isPlaying || (isBuffering && player.playWhenReady)
                 duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
 
                 val size = player.videoSize
