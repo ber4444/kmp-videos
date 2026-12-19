@@ -66,9 +66,10 @@ iOS lacks today (lock-screen controls, playback that outlives the player screen)
   the player into `PlaybackService` for exactly this reason.
 - Nothing uses `MPNowPlayingInfoCenter` or `MPRemoteCommandCenter`. No lock-screen or
   Control Center transport controls exist, and CarPlay's Now Playing screen reads both.
-- AVPlayer plays HLS natively (no data-URI ladder like Android). The ladder is resolved
-  only for captions, and `renditions.firstOrNull { it.isAudioOnly }?.chunklistUri` is the
-  `_aac` audio-only chunklist, which AVPlayer can play directly as the car's audio tier.
+- AVPlayer plays the ladder's video tiers from a playlist held in memory and served by an
+  `AVAssetResourceLoader` (`loadMultivariantPlaylist:`; Android uses a data URI). That
+  playlist leaves the audio-only tier out, and `renditions.firstOrNull { it.isAudioOnly }?.chunklistUri`
+  is the `_aac` audio-only chunklist, which AVPlayer can play directly as the car's audio tier.
 - `PublishedFeed` and `List<EventInfo>.asConcerts()` are in `commonMain` (added with the
   Android Auto work), so iOS can reuse the same rule: list what the gallery last loaded,
   else the public concerts. It never loads the member feed itself.

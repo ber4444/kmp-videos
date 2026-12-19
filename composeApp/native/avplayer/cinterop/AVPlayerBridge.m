@@ -20,10 +20,54 @@ static NSUInteger ICSID3TagLength(NSData *data) {
     return total <= data.length ? total : 0;
 }
 
+// The private scheme -loadMultivariantPlaylist: serves its playlist under. Only
+// the multivariant playlist itself uses it; every URI inside is absolute https.
+static NSString *const ICSLadderScheme = @"apollo-ladder";
+
+// Answers AVFoundation's request for the one in-memory playlist and declines
+// everything else, which AVFoundation then loads over the network itself.
+@interface ICSLadderPlaylistLoader : NSObject <AVAssetResourceLoaderDelegate>
+- (instancetype)initWithPlaylist:(NSData *)playlist;
+@end
+
+@implementation ICSLadderPlaylistLoader {
+    NSData *_playlist;
+}
+
+- (instancetype)initWithPlaylist:(NSData *)playlist {
+    self = [super init];
+    if (self) {
+        _playlist = [playlist copy];
+    }
+    return self;
+}
+
+- (BOOL)resourceLoader:(AVAssetResourceLoader *)resourceLoader
+    shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)loadingRequest {
+    if (![loadingRequest.request.URL.scheme isEqualToString:ICSLadderScheme]) return NO;
+
+    AVAssetResourceLoadingDataRequest *dataRequest = loadingRequest.dataRequest;
+    if (dataRequest != nil) {
+        long long length = (long long)_playlist.length;
+        long long offset = MIN(MAX(dataRequest.currentOffset, 0), length);
+        long long wanted = dataRequest.requestsAllDataToEndOfResource
+            ? length - offset
+            : MIN((long long)dataRequest.requestedLength, length - offset);
+        [dataRequest respondWithData:[_playlist subdataWithRange:NSMakeRange((NSUInteger)offset, (NSUInteger)wanted)]];
+    }
+    [loadingRequest finishLoading];
+    return YES;
+}
+
+@end
+
 @interface AVPlayerBridgeView : UIView
 @property (nonatomic, strong) AVPlayerLayer *playerLayer;
 @property (nonatomic, assign) CGFloat zoomScale;
 @property (nonatomic, assign) CGPoint zoomOffset;
+// The pixels the player layer covers on screen, zoom included; zero until the
+// view is laid out in a window.
+@property (nonatomic, assign) CGSize resolutionCap;
 @end
 
 @implementation AVPlayerBridgeView
@@ -42,11 +86,29 @@ static NSUInteger ICSID3TagLength(NSData *data) {
         height * self.zoomScale
     );
     [CATransaction commit];
+
+    // Cap ABR to the pixels the picture is drawn at. Every tier has the
+    // picture's aspect, so a tier fits the aspect-fit layer exactly when it fits
+    // the picture inside it. AVPlayer has a display-size cap of its own, but
+    // before layout it measures the layer in points, which starts a 3x screen on
+    // the 160p tier; a cap set on the item replaces that guess.
+    if (self.window == nil) return;
+    CGFloat scale = self.traitCollection.displayScale;
+    CGSize size = self.playerLayer.frame.size;
+    if (scale <= 0 || size.width <= 0 || size.height <= 0) return;
+    CGSize cap = CGSizeMake(ceil(size.width * scale), ceil(size.height * scale));
+    if (CGSizeEqualToSize(cap, self.resolutionCap)) return;
+    self.resolutionCap = cap;
+    self.playerLayer.player.currentItem.preferredMaximumResolution = cap;
 }
 @end
 
 @interface AVPlayerBridge ()
 @property (nonatomic, weak) AVPlayerBridgeView *playerView;
+// AVAssetResourceLoader holds its delegate weakly, so the bridge keeps the
+// loader alive for as long as its item plays.
+@property (nonatomic, strong) ICSLadderPlaylistLoader *ladderLoader;
+@property (nonatomic, strong) dispatch_queue_t ladderLoaderQueue;
 @end
 
 @implementation AVPlayerBridge
@@ -198,14 +260,47 @@ static NSUInteger ICSID3TagLength(NSData *data) {
     return ok;
 }
 
-- (instancetype)initWithURL:(NSURL *)url {
+- (instancetype)init {
     self = [super init];
     if (self) {
-        _player = [[AVPlayer alloc] initWithURL:url];
+        _player = [[AVPlayer alloc] init];
         _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
         _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
+        _ladderLoaderQueue = dispatch_queue_create("apollo.ladder-playlist", DISPATCH_QUEUE_SERIAL);
     }
     return self;
+}
+
+- (instancetype)initWithURL:(NSURL *)url {
+    self = [self init];
+    if (self) {
+        [self loadURL:url];
+    }
+    return self;
+}
+
+- (void)loadURL:(NSURL *)url {
+    self.ladderLoader = nil;
+    [self installItem:[AVPlayerItem playerItemWithURL:url]];
+}
+
+- (void)loadMultivariantPlaylist:(NSString *)playlist {
+    NSData *data = [playlist dataUsingEncoding:NSUTF8StringEncoding];
+    ICSLadderPlaylistLoader *loader = [[ICSLadderPlaylistLoader alloc] initWithPlaylist:data];
+    NSURLComponents *components = [[NSURLComponents alloc] init];
+    components.scheme = ICSLadderScheme;
+    components.host = @"ladder";
+    components.path = @"/playlist.m3u8";
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:components.URL options:nil];
+    [asset.resourceLoader setDelegate:loader queue:self.ladderLoaderQueue];
+    self.ladderLoader = loader;
+    [self installItem:[AVPlayerItem playerItemWithAsset:asset]];
+}
+
+- (void)installItem:(AVPlayerItem *)item {
+    // A view laid out before the item arrives has already measured the picture.
+    item.preferredMaximumResolution = self.playerView.resolutionCap;
+    [self.player replaceCurrentItemWithPlayerItem:item];
 }
 
 - (void)play { [self.player play]; }
@@ -233,6 +328,7 @@ static NSUInteger ICSID3TagLength(NSData *data) {
 }
 
 - (void)replaceCurrentItemWithItem:(AVPlayerItem *)item {
+    if (item == nil) self.ladderLoader = nil;
     [self.player replaceCurrentItemWithPlayerItem:item];
 }
 
