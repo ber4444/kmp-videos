@@ -18,8 +18,10 @@ package com.livingpresence.mediakit
  * them here made iOS open a 500 kbps link on sound only, with no picture at all,
  * so they stay as the server sends them. `AVERAGE-BANDWIDTH` used to be written as
  * 90% of `BANDWIDTH`, a guess that put every tier further below what it really
- * uses, and players that prefer it (ExoPlayer, AVPlayer) then picked tiers the
- * link couldn't carry. Without it they size every tier by `BANDWIDTH`. Correct
+ * uses, and players that read it (AVPlayer, and hls.js on the web while its buffer
+ * is healthy) then picked tiers the link couldn't carry. Without it they size every
+ * tier by `BANDWIDTH`. ExoPlayer always did, because Media3's `Format.bitrate`
+ * prefers `BANDWIDTH` over `AVERAGE-BANDWIDTH`, so Android doesn't change. Correct
  * figures belong on the server, which knows what its encoder produces.
  */
 public object LadderSynthesizer {
