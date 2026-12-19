@@ -15,9 +15,18 @@ internal object MemoryGovernor {
 
     /**
      * A [DefaultLoadControl] tuned to the device: low-RAM devices get tighter
-     * buffers (10–30 s, 1.5 s initial) and a capped target buffer; everything
-     * else uses ExoPlayer defaults. The numbers are documented tunables, not
-     * measurements.
+     * buffers (10–30 s, 1.5 s initial), kept even past the target buffer size;
+     * everything else uses ExoPlayer's streaming defaults. The numbers are
+     * documented tunables, not measurements.
+     *
+     * On both, "local playback" gets the streaming durations. Media3 decides what is
+     * local by the scheme of the item's URI, and counts `data:` as local. The
+     * synthesized ladder is a `data:` URI ([LadderMediaSourceBuilder]), but its
+     * segments come over the network. With Media3's local defaults the player filled
+     * its buffer to 50 s, loaded nothing until about 1 s was left, then filled it
+     * again, so any network delay at that moment could stall the video. Nothing the
+     * app plays is really local: downloads play from the cache under their `https:`
+     * URIs.
      */
     @UnstableApi
     fun adaptiveLoadControl(context: Context): DefaultLoadControl {
@@ -26,6 +35,7 @@ internal object MemoryGovernor {
         val builder = DefaultLoadControl.Builder()
         if (isLowRam) {
             builder
+                // Sets local playback's durations too, as does the priority below.
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 10_000,
                     /* maxBufferMs = */ 30_000,
@@ -34,6 +44,19 @@ internal object MemoryGovernor {
                 )
                 .setTargetBufferBytes(DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES)
                 .setPrioritizeTimeOverSizeThresholds(true)
+        } else {
+            // Not setBufferDurationsMs: called alone, it also gives local playback the
+            // streaming size priority (size over time). Media3's size target for local
+            // video is about a seventh of the streaming one and has no setter of its own,
+            // so it would then end loading early on a high-bitrate stream. With local
+            // playback's own priority (time over size), the target isn't a limit.
+            builder.setBufferDurationsMsForLocalPlayback(
+                /* minBufferMs = */ DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+                /* maxBufferMs = */ DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                /* bufferForPlaybackMs = */ DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                /* bufferForPlaybackAfterRebufferMs = */
+                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            )
         }
         return builder.build()
     }
