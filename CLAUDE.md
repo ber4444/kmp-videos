@@ -238,11 +238,17 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   `CaptionProviderButton`. Re-enabling it would also mean updating
   `docs/privacy/`, which names Soniox alone.
 - Changing what the app sends where (audio, tokens, identifiers) means updating
-  the privacy policy in `docs/privacy/index.html`, the page Google Play links to.
+  the privacy policy in `docs/privacy/index.html`, the page Google Play and the
+  App Store link to.
 - **The web landing page links the stores and the privacy policy.** `AppLinks.kt`
-  holds the Google Play, TestFlight and privacy policy URLs; `showsAppLinks` is
+  holds the App Store, Google Play and privacy policy URLs; `showsAppLinks` is
   true only on wasm, since store builds are already installed from those stores.
-  If one of those URLs changes, change it in the README too.
+  The store links are the stores' official badges (`composeResources/drawable/
+  app_store_badge.xml` and `google_play_badge.png`), drawn unmodified at 40 dp
+  with a quarter-height clear space, App Store first; don't recolour, crop or
+  redraw them. Android loads no Compose resources, so its badge painters are
+  blank stand-ins for the host tests. If one of those URLs changes, change it in
+  the README too.
 - Gradle comments in this repo explain *why* a setting exists, usually with the
   failure it prevents. Read them before changing a setting, and write new ones
   the same way.
