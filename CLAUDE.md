@@ -195,10 +195,14 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   while `DiscordIdentity` holds an admitted token, the concerts' otherwise.
   Android Auto keeps the lists it loaded for the whole connection, so
   `notifyChanges` tells subscribed browsers to reload a tab whenever the feed,
-  the download index or the sign-in changes. Without it, signing in on the phone
-  or finishing a download doesn't reach the car until it reconnects. Test it
-  with the Desktop Head Unit and Android Auto's "Unknown sources" developer
-  setting; a Play build also needs the Android Auto form factor opted in.
+  the download index or the sign-in changes, or the network returns after an
+  empty feed (`networkReturns`). Without it, signing in on the phone or finishing
+  a download doesn't reach the car until it reconnects. A hardware play key
+  arrives as the app's own controller, so check `carConnected()` too, not only
+  `isOwnApp`; a play/pause key with nothing loaded skips `onPlaybackResumption` in
+  Media3 1.11.1, hence `onMediaButtonEvent`. Test it with the Desktop Head Unit
+  and Android Auto's "Unknown sources" developer setting; a Play build also needs
+  the Android Auto form factor opted in.
 - **Connected to Android Auto, everything plays audio only.** `CarProjection`
   follows Android Auto's projection state through `CarConnection`, the only
   thing `androidx.car.app:app` is used for (the app declares no
@@ -212,13 +216,20 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   only once the car is gone and the screen is seen, and it turns off auto-PiP.
 - **Disabling the video track does not reach the audio-only tier.** ExoPlayer
   drops audio-only variants from a multivariant playlist that also lists video
-  ones (`HlsMediaPeriod`), and with video disabled it keeps loading the first
-  variant (720p in the synthesized ladder) for its muxed audio. To download only
-  audio, play the `_aac` rendition's chunklist as its own playlist. The car does
-  (`carPlaybackUri()`), and `BackgroundAudioPolicy` swaps the phone's item to it
-  while the player activity is stopped (PiP counts as visible), then back to a
-  freshly resolved ladder on return. Track disabling is left only as the fallback
-  for items with no ladder, such as downloads.
+  ones (`HlsMediaPeriod`), and with video disabled it goes on loading one of those
+  for its muxed audio: the first (720p in the synthesized ladder) if video was off
+  from the start, or whichever adaptation picks if it was turned off mid-play. To
+  download only audio, play the `_aac` rendition's chunklist as its own playlist.
+  The car does (`carPlaybackUri()`), and the phone's item is swapped to it while the
+  player activity is stopped (PiP counts as visible), then back to a freshly resolved
+  ladder on return. Track disabling is left only as the fallback for items with no
+  ladder, such as downloads.
+- **The service owns that swap, not the player screen.** The screen only publishes its
+  item and whether it can be seen (`BackgroundAudioPolicy` → `PlayerScreenStream`);
+  `PlaybackService` follows that (`followPlayerScreen`). Android may destroy a stopped
+  activity inside the 5 s grace period, and a swap run from its composition went with
+  it, leaving the ladder downloading video for nobody. A disposed screen counts as
+  hidden, and closing the player clears the holder.
 - **Measure downloads with the meter, not with `rate` samples read by hand.**
   `-PplaybackMeter=true` makes a release build log what playback downloads
   (`PlaybackMeter`), and `tools/meter.sh` turns that into a rate per state. Without

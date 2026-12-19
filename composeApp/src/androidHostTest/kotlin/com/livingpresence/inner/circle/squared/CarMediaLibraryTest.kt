@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
+import android.view.KeyEvent
 import androidx.core.os.BundleCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -712,6 +713,78 @@ class CarMediaLibraryTest {
         assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
     }
 
+    /** A hardware play key reaches the callback as the app's own notification controller. */
+    @Test
+    fun aPlayKeyInTheCarResumesAsAudioOnly() {
+        downloaded(concertDownload)
+        lastPlayed.mediaId = CONCERT_DOWNLOAD_ID
+
+        callback(carConnected = false).onPlaybackResumption(session, ownApp, true).get()
+        assertFalse(player.videoTrackDisabled, "no car: the phone's own playback keeps its video")
+
+        callback(carConnected = true).onPlaybackResumption(session, ownApp, true).get()
+        assertTrue(player.videoTrackDisabled)
+        assertEquals(1, captionStops)
+    }
+
+    @Test
+    fun aPlayPauseKeyWithNothingLoadedResumesTheLastDownload() {
+        downloaded(concertDownload)
+        lastPlayed.mediaId = CONCERT_DOWNLOAD_ID
+        val library = callback(coldStart { throw IOException("offline") }, carConnected = true)
+
+        assertTrue(library.onMediaButtonEvent(session, androidAuto, mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)))
+
+        assertEquals(CONCERT_DOWNLOAD_ID, player.currentMediaItem?.mediaId)
+        assertTrue(player.playWhenReady)
+        assertTrue(player.videoTrackDisabled)
+
+        // With something loaded, the key is Media3's again: it pauses.
+        assertFalse(library.onMediaButtonEvent(session, androidAuto, mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)))
+    }
+
+    @Test
+    fun otherKeysAndAnEmptyHistoryAreLeftToMedia3() {
+        downloaded(concertDownload)
+        val playPause = mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        assertFalse(callback().onMediaButtonEvent(session, androidAuto, playPause), "nothing was ever played")
+
+        lastPlayed.mediaId = CONCERT_DOWNLOAD_ID
+        assertFalse(callback().onMediaButtonEvent(session, androidAuto, mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)))
+        val release = mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.ACTION_UP)
+        assertFalse(callback().onMediaButtonEvent(session, androidAuto, release))
+        assertEquals(0, player.mediaItemCount)
+    }
+
+    @Test
+    fun aFeedThatCameUpEmptyReloadsWhenTheNetworkReturns() = runTest {
+        val networkReturns = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        var online = false
+        val client = concertsClient { if (online) "$CONCERT_STREAM_URL | Night One" else throw IOException("offline") }
+        val catalog = CarCatalog(
+            client,
+            concertsManifestUrl = { CONCERTS_MANIFEST_URL },
+            publishedFeed = MutableStateFlow(emptyList()),
+            networkReturns = networkReturns,
+        )
+        var changes = 0
+        val watcher = CoroutineScope(Dispatchers.Unconfined).launch { catalog.changes.collect { changes++ } }
+
+        assertEquals(emptyList(), catalog.events())
+        online = true
+        networkReturns.emit(Unit)
+        assertEquals(1, changes, "the car is told to fetch the list again")
+        assertEquals(listOf("Night One"), catalog.events().map { it.title })
+
+        networkReturns.emit(Unit)
+        assertEquals(1, changes, "a list that loaded is left alone")
+        watcher.cancel()
+        client.close()
+    }
+
+    private fun mediaKey(keyCode: Int, action: Int = KeyEvent.ACTION_DOWN): Intent =
+        Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(action, keyCode))
+
     @Test
     fun aCarPlaysTheAudioOnlyRenditionNotTheLadder() {
         val ladder = LadderMediaSourceBuilder.ItemResult(
@@ -800,10 +873,12 @@ class CarMediaLibraryTest {
         getChildren(parentId, 0, Int.MAX_VALUE, null).await()
 
     /** Serves [manifestBody] at [CONCERTS_MANIFEST_URL] and a VOD playlist at [CONCERT_STREAM_URL]. */
-    private fun concertsClient(manifestBody: String) = HttpClient(
+    private fun concertsClient(manifestBody: String) = concertsClient { manifestBody }
+
+    private fun concertsClient(manifestBody: () -> String) = HttpClient(
         MockEngine { request ->
             when (request.url.toString()) {
-                CONCERTS_MANIFEST_URL -> respond(manifestBody)
+                CONCERTS_MANIFEST_URL -> respond(manifestBody())
                 CONCERT_STREAM_URL -> respond(VOD_PLAYLIST)
                 else -> respond("", HttpStatusCode.NotFound)
             }

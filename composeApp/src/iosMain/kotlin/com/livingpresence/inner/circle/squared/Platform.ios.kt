@@ -35,6 +35,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,9 +81,10 @@ import kotlin.math.roundToLong
  * iOS actuals (Phase 7): AVPlayer-backed playback with background audio and
  * Picture-in-Picture parity, plus the shared HTTP/password/download seams.
  *
- * HLS + ABR are native to AVPlayer (no equivalent of the Android ladder
- * synthesis is needed here). A finished download is played from its local
- * package instead; see [IOSDownloads].
+ * The server's own playlist advertises only the 720p rendition, so AVPlayer's
+ * ABR has nothing to switch between unless it is handed the synthesized ladder,
+ * as Android and web are; see [iosLadderPlaylist]. A finished download is played
+ * from its local package instead; see [IOSDownloads].
  *
  * AVPlayer is driven through [AVPlayerBridge] — a tiny Obj-C interop wrapper
  * (see `native/avplayer/cinterop/`). Against the Xcode 26.5 SDK, Kotlin/Native
@@ -107,12 +111,16 @@ internal actual fun PlatformPlayerScreen(
     // A downloaded stream plays from its package, so it works offline. Online it
     // trades the ladder for the downloaded rendition, the trade the viewer
     // made by downloading it.
+    val localFile = remember(url) { IOSDownloads.localFileFor(url) }
     val nsUrl = remember(url) {
-        IOSDownloads.localFileFor(url) ?: NSURL.URLWithString(url) ?: NSURL.URLWithString("")!!
+        localFile ?: NSURL.URLWithString(url) ?: NSURL.URLWithString("")!!
     }
+    // A numbered event streamed from the network plays the synthesized ladder,
+    // so its player starts empty until the ladder is resolved (see below).
+    val streamsLadder = remember(url) { localFile == null && parseEventNumber(url) != null }
     val bridge = remember(url) {
         configureBackgroundAudio()
-        AVPlayerBridge(uRL = nsUrl)
+        if (streamsLadder) AVPlayerBridge() else AVPlayerBridge(uRL = nsUrl)
     }
     val playerLayer = remember(bridge) { bridge.playerLayer!! }
     val videoZoom = remember(url) { VideoZoomState() }
@@ -139,6 +147,7 @@ internal actual fun PlatformPlayerScreen(
 
     var isReady by remember(url) { mutableStateOf(false) }
     var isPlaying by remember(url) { mutableStateOf(false) }
+    var isSoundOnly by remember(url) { mutableStateOf(false) }
     var positionMs by remember(url) { mutableStateOf(0L) }
     var durationMs by remember(url) { mutableStateOf(0L) }
     var scrubFraction by remember(url) { mutableStateOf(0f) }
@@ -152,18 +161,33 @@ internal actual fun PlatformPlayerScreen(
     var renditions by remember(url) { mutableStateOf<List<com.livingpresence.mediakit.ProbedRendition>?>(null) }
 
         LaunchedEffect(url) {
-            val eventNumber = parseEventNumber(url)
-            if (eventNumber != null) {
-                // Resolve siblings against the host of the URL being played, not
-                // the configured default. An account restricted to a manifest is
-                // issued no host, so Default would build an unresolvable URL and
-                // silently find no ladder — and therefore no captions.
-                val config = com.livingpresence.mediakit.MediaKitConfig.forStreamUrl(url)
-                    ?: com.livingpresence.mediakit.MediaKitConfig.Default
-                val ladderResolver = com.livingpresence.mediakit.LadderResolver(createHttpClient(), config)
-                val ladder = try { ladderResolver.resolve(eventNumber) } catch (e: Exception) { null }
-                renditions = ladder?.renditions
+            val eventNumber = parseEventNumber(url) ?: return@LaunchedEffect
+            // Resolve siblings against the host of the URL being played, not
+            // the configured default. An account restricted to a manifest is
+            // issued no host, so Default would build an unresolvable URL and
+            // silently find no ladder — and therefore no captions.
+            val config = com.livingpresence.mediakit.MediaKitConfig.forStreamUrl(url)
+                ?: com.livingpresence.mediakit.MediaKitConfig.Default
+            val ladderResolver = com.livingpresence.mediakit.LadderResolver(createHttpClient(), config)
+            val ladder = async {
+                try {
+                    ladderResolver.resolve(eventNumber)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
             }
+            if (streamsLadder) {
+                // Playback waits for the ladder, but not for long: a slow probe
+                // starts the plain 720p stream instead, and the ladder still
+                // arrives below for captions.
+                val playlist = withTimeoutOrNull(LADDER_WAIT) { ladder.await() }
+                    ?.let { iosLadderPlaylist(it.renditions) }
+                if (playlist != null) bridge.loadMultivariantPlaylist(playlist) else bridge.loadURL(nsUrl)
+                bridge.play()
+            }
+            renditions = ladder.await()?.renditions
         }
     
         // Live captions read the audio-only `_aac` rendition over HTTP instead of
@@ -195,6 +219,13 @@ internal actual fun PlatformPlayerScreen(
                 if (!seconds.isNaN()) positionMs = (seconds * 1000.0).roundToLong()
                 val rate = bridge.rate()
                 isPlaying = rate > 0f
+                // Paused, the frame rate is 0 whatever the tier, so keep the last answer.
+                // Once set, only a drawn frame clears it: the bitrate is back on a video
+                // tier seconds before the picture is.
+                if (isPlaying) {
+                    isSoundOnly = bridge.videoFrameRate() == 0f &&
+                        (isSoundOnly || isAudioOnlyBitrate(bridge.indicatedBitRate(), renditions))
+                }
                 bridge.videoSize().useContents {
                     if (width > 0.0 && height > 0.0) videoAspectRatio = (width / height).toFloat()
                 }
@@ -339,8 +370,7 @@ internal actual fun PlatformPlayerScreen(
                                         QualityMenu(
                                             renditions = renditions,
                                             onSetAuto = {},
-                                            onPinToRendition = {},
-                                            onDisableVideo = {}
+                                            onPinToRendition = {}
                                         )
                                     },
                                     // No PiP button. iOS enters Picture in Picture by
@@ -395,6 +425,13 @@ internal actual fun PlatformPlayerScreen(
                     )
                 }
             }
+
+            // Above the tap area, which would otherwise hide it from VoiceOver. It
+            // takes no touches itself, and makes way for the scrub preview.
+            SoundOnlyNotice(
+                visible = isSoundOnly && !isScrubbing,
+                modifier = Modifier.align(Alignment.Center),
+            )
     }
 }
 
