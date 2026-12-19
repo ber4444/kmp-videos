@@ -11,6 +11,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -211,15 +212,17 @@ class ConcertRelayTest {
         assertEquals(1, catalog.concerts()?.size)
     }
 
+    // runBlocking, not runTest: under runTest's virtual time the probe timeout
+    // would fire before the mock source answers, and every concert would be kept.
     @Test
-    fun aConcertWhoseRecordingIsGoneIsLeftOutOfTheList() = runTest {
+    fun aConcertWhoseRecordingIsGoneIsLeftOutOfTheList() = runBlocking<Unit> {
         val catalog = ConcertCatalog(withSource(HttpStatusCode.NotFound), CONCERTS_URL)
 
         assertEquals(listOf("Kept"), catalog.concerts()?.map { it.title })
     }
 
     @Test
-    fun aConcertIsKeptWhenItsSourceFailsAnyOtherWay() = runTest {
+    fun aConcertIsKeptWhenItsSourceFailsAnyOtherWay() = runBlocking<Unit> {
         listOf(HttpStatusCode.BadGateway, HttpStatusCode.ServiceUnavailable, HttpStatusCode.Forbidden).forEach { status ->
             val catalog = ConcertCatalog(withSource(status), CONCERTS_URL)
 
