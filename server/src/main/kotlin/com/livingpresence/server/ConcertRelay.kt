@@ -18,11 +18,16 @@ import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /** The public concert list, in the plain-text format `ExtraVideoCatalog` parses. */
 const val CONCERTS_MANIFEST_PATH = "/v1/concerts/manifest.txt"
@@ -43,11 +48,17 @@ data class Concert(val sourceUrl: String, val title: String)
  *
  * A failed refresh keeps serving the last good list, so a manifest host outage
  * does not empty the gallery.
+ *
+ * A listed concert whose playlist the source answers with `404` is left out,
+ * because its recording is gone and it would only fail to play. Any other answer,
+ * or none within [probeTimeout], keeps it, so a short outage of the stream server
+ * does not empty the gallery either.
  */
 class ConcertCatalog(
     private val httpClient: HttpClient,
     private val manifestUrl: String,
     private val ttl: Duration = 5.minutes,
+    private val probeTimeout: Duration = 5.seconds,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val mutex = Mutex()
@@ -70,8 +81,18 @@ class ConcertCatalog(
         if (!isConfigured) return null
         val response = runCatching { httpClient.get(manifestUrl) }.getOrNull() ?: return null
         if (!response.status.isSuccess()) return null
-        return parse(response.bodyAsText())
+        return parse(response.bodyAsText()).withoutMissingRecordings()
     }
+
+    private suspend fun List<Concert>.withoutMissingRecordings(): List<Concert> = coroutineScope {
+        map { concert -> async { concert.takeUnless { isGone(it) } } }.awaitAll().filterNotNull()
+    }
+
+    private suspend fun isGone(concert: Concert): Boolean = withTimeoutOrNull(probeTimeout) {
+        runCatching {
+            httpClient.prepareGet(concert.sourceUrl).execute { it.status == HttpStatusCode.NotFound }
+        }.getOrDefault(false)
+    } ?: false
 
     companion object {
         /** One concert per line, URL first with an optional title; `#` lines are comments. */

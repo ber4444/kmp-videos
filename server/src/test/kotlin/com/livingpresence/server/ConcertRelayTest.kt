@@ -11,6 +11,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -210,6 +211,47 @@ class ConcertRelayTest {
         now += 10 * 60 * 1000
         assertEquals(1, catalog.concerts()?.size)
     }
+
+    // runBlocking, not runTest: under runTest's virtual time the probe timeout
+    // would fire before the mock source answers, and every concert would be kept.
+    @Test
+    fun aConcertWhoseRecordingIsGoneIsLeftOutOfTheList() = runBlocking<Unit> {
+        val catalog = ConcertCatalog(withSource(HttpStatusCode.NotFound), CONCERTS_URL)
+
+        assertEquals(listOf("Kept"), catalog.concerts()?.map { it.title })
+    }
+
+    @Test
+    fun aConcertIsKeptWhenItsSourceFailsAnyOtherWay() = runBlocking<Unit> {
+        listOf(HttpStatusCode.BadGateway, HttpStatusCode.ServiceUnavailable, HttpStatusCode.Forbidden).forEach { status ->
+            val catalog = ConcertCatalog(withSource(status), CONCERTS_URL)
+
+            assertEquals(listOf("Gone", "Kept"), catalog.concerts()?.map { it.title }, status.toString())
+        }
+        val unreachable = HttpClient(
+            MockEngine { request ->
+                if (request.url.host == "lists.example") {
+                    respond("$SOURCE/vod/gone/playlist.m3u8 Gone")
+                } else {
+                    throw java.io.IOException("connection refused")
+                }
+            },
+        )
+        assertEquals(listOf("Gone"), ConcertCatalog(unreachable, CONCERTS_URL).concerts()?.map { it.title })
+    }
+
+    /** Lists two concerts; the first one's playlist answers [goneStatus], the second's plays. */
+    private fun withSource(goneStatus: HttpStatusCode) = HttpClient(
+        MockEngine { request ->
+            when {
+                request.url.host == "lists.example" -> respond(
+                    "$SOURCE/vod/gone/playlist.m3u8 Gone\n$SOURCE/vod/kept/playlist.m3u8 Kept\n",
+                )
+                request.url.encodedPath == "/vod/gone/playlist.m3u8" -> respond("", goneStatus)
+                else -> respond(playlist("part0.ts"))
+            }
+        },
+    )
 
     private fun relayApp(block: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
         application {
