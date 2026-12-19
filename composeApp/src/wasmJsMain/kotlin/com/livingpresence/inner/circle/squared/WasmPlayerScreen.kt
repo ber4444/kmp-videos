@@ -371,10 +371,6 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
                                     val index = renditions?.filter { !it.isAudioOnly }?.indexOf(rendition) ?: -1
                                     if (index >= 0) hlsInstance?.let { setHlsLevel(it, index) }
                                 },
-                                onDisableVideo = {
-                                    val audioIndex = renditions?.indexOfFirst { it.isAudioOnly } ?: -1
-                                    if (audioIndex >= 0) hlsInstance?.let { setHlsLevel(it, audioIndex) }
-                                }
                             )
                         },
                         trailingControls = {
