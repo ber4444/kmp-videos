@@ -487,6 +487,12 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     view.zoomScale = 1;
     view.clipsToBounds = YES;
     view.userInteractionEnabled = NO;
+    // Compose draws its black backdrop on its own canvas and leaves a hole where
+    // this view goes, so anything this view leaves transparent shows the window
+    // behind it: white in the light theme, around the picture and before its first
+    // frame (#181). The player layer has no background, so its letterbox shows
+    // this black too.
+    view.backgroundColor = UIColor.blackColor;
     [view.layer addSublayer:self.playerLayer];
     self.playerView = view;
     return view;
