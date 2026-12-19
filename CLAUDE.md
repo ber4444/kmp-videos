@@ -194,10 +194,14 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   while `DiscordIdentity` holds an admitted token, the concerts' otherwise.
   Android Auto keeps the lists it loaded for the whole connection, so
   `notifyChanges` tells subscribed browsers to reload a tab whenever the feed,
-  the download index or the sign-in changes. Without it, signing in on the phone
-  or finishing a download doesn't reach the car until it reconnects. Test it
-  with the Desktop Head Unit and Android Auto's "Unknown sources" developer
-  setting; a Play build also needs the Android Auto form factor opted in.
+  the download index or the sign-in changes, or the network returns after an
+  empty feed (`networkReturns`). Without it, signing in on the phone or finishing
+  a download doesn't reach the car until it reconnects. A hardware play key
+  arrives as the app's own controller, so check `carConnected()` too, not only
+  `isOwnApp`; a play/pause key with nothing loaded skips `onPlaybackResumption` in
+  Media3 1.11.1, hence `onMediaButtonEvent`. Test it with the Desktop Head Unit
+  and Android Auto's "Unknown sources" developer setting; a Play build also needs
+  the Android Auto form factor opted in.
 - **Connected to Android Auto, everything plays audio only.** `CarProjection`
   follows Android Auto's projection state through `CarConnection`, the only
   thing `androidx.car.app:app` is used for (the app declares no

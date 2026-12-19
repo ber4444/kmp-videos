@@ -153,7 +153,7 @@ internal class PlaybackService : MediaLibraryService() {
         val callback = CarLibraryCallback(
             appPackageName = packageName,
             scope = serviceScope,
-            catalog = CarCatalog(client),
+            catalog = CarCatalog(client, networkReturns = networkReturns(this)),
             downloads = downloads,
             resolveItem = CarItemResolver(this, client)::resolve,
             lastPlayed = lastPlayed,

@@ -2,8 +2,11 @@ package com.livingpresence.inner.circle.squared
 
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.view.KeyEvent
+import androidx.core.content.IntentCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -28,10 +31,13 @@ import com.livingpresence.mediakit.MediaKitConfig
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
@@ -97,23 +103,36 @@ internal class CarCatalog(
     private val httpClient: HttpClient,
     private val concertsManifestUrl: () -> String = { FeedConfig.concertsManifestUrl },
     private val publishedFeed: StateFlow<List<EventInfo>> = PublishedFeed.events,
+    /** Emits when the phone gets a working network. See [networkReturns]. */
+    private val networkReturns: Flow<Unit> = emptyFlow(),
 ) {
     private var concerts: Pair<String, ExtraVideoCatalog>? = null
     private val lock = Mutex()
 
+    /** Whether the last list [events] gave out was empty, as it is with no signal. */
+    @Volatile private var cameUpEmpty = false
+
     /**
-     * Emits each time the gallery publishes a different feed after collection starts:
-     * sign-in, sign-out, or a refresh that changed the list. Any of these can change
-     * what [events] returns, including a switch between the feed and the public concerts.
+     * Emits when what [events] returns may have changed:
+     * - The gallery published a different feed after collection started: sign-in,
+     *   sign-out, or a refresh that changed the list. Any of these can switch between the
+     *   feed and the public concerts.
+     * - The network came back after an empty list. A car that connected with no signal was
+     *   told there is nothing to list, and it would keep that for the whole connection.
      */
-    val changes: Flow<Unit> = publishedFeed.drop(1).map { }
+    val changes: Flow<Unit> = merge(
+        publishedFeed.drop(1).map { },
+        networkReturns.filter { cameUpEmpty },
+    )
 
     /**
      * The published feed, or else the public concerts. Empty when neither has anything,
      * which includes a concerts manifest that could not be fetched with no copy cached:
      * [ExtraVideoCatalog] reports that as an empty list, not as a failure.
      */
-    suspend fun events(): List<EventInfo> {
+    suspend fun events(): List<EventInfo> = load().also { cameUpEmpty = it.isEmpty() }
+
+    private suspend fun load(): List<EventInfo> {
         publishedFeed.value.takeIf { it.isNotEmpty() }?.let { return it }
         val manifestUrl = concertsManifestUrl()
         if (manifestUrl.isBlank()) return emptyList()
@@ -378,8 +397,20 @@ internal class CarLibraryCallback(
     private val carConnected: () -> Boolean = { CarProjection.connected.value },
 ) : MediaLibrarySession.Callback {
 
+    /** Bringing back the last item for a play/pause key. See [onMediaButtonEvent]. */
+    private var keyResume: Job? = null
+
     private fun isOwnApp(controller: MediaSession.ControllerInfo): Boolean =
         controller.packageName == appPackageName
+
+    /**
+     * Whether playback [controller] starts is only listened to: someone other than the app
+     * started it, or the phone is connected to a car. A hardware play key needs the second
+     * half. Media3 passes it on as the app's own notification controller, so a download
+     * resumed from the car's play key decoded its video on a locked phone.
+     */
+    private fun isForListening(controller: MediaSession.ControllerInfo): Boolean =
+        !isOwnApp(controller) || carConnected()
 
     private fun mayBrowse(controller: MediaSession.ControllerInfo): Boolean =
         isOwnApp(controller) || controller.isTrusted
@@ -645,10 +676,38 @@ internal class CarLibraryCallback(
         if (!mayBrowse(controller) || mediaId == null) {
             return Futures.immediateFailedFuture(UnsupportedOperationException("Nothing to resume"))
         }
-        if (isForPlayback && !isOwnApp(controller)) handOverToCar(mediaSession.player)
+        if (isForPlayback && isForListening(controller)) handOverToCar(mediaSession.player)
         return scope.listenableFuture {
             MediaSession.MediaItemsWithStartPosition(listOf(resolveById(mediaId)), 0, C.TIME_UNSET)
         }
+    }
+
+    /**
+     * A play/pause key with nothing loaded resumes the last item, like a play key.
+     *
+     * Media3 1.11.1 sends a play key through [onPlaybackResumption], but a play/pause key
+     * straight to the player. With nothing loaded, the car's play/pause button then did
+     * nothing. Every other key, and every press with something loaded, stays Media3's.
+     */
+    override fun onMediaButtonEvent(
+        session: MediaSession,
+        controllerInfo: MediaSession.ControllerInfo,
+        intent: Intent,
+    ): Boolean {
+        val player = session.player
+        val mediaId = lastPlayed.mediaId
+        if (!intent.isPlayPausePress() || player.mediaItemCount > 0 || mediaId == null) return false
+        // Pressed again while the item resolves: one resume is enough.
+        if (keyResume?.isActive == true) return true
+        if (isForListening(controllerInfo)) handOverToCar(player)
+        keyResume = scope.launch {
+            val item = runCatchingNonCancellation { resolveById(mediaId) }.getOrNull() ?: return@launch
+            // Something else may have been picked while this one resolved.
+            if (player.mediaItemCount > 0) return@launch
+            player.playFrom(item, startPositionMs = null)
+            player.play()
+        }
+        return true
     }
 
     /**
@@ -666,6 +725,13 @@ internal class CarLibraryCallback(
         val event = requireNotNull(catalog.find(eventNumber)) { "No longer in the feed: $mediaId" }
         return resolveItem(event)
     }
+}
+
+/** Whether this media button intent is a play/pause key, or a headset's one button, going down. */
+private fun Intent.isPlayPausePress(): Boolean {
+    val key = IntentCompat.getParcelableExtra(this, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java) ?: return false
+    return key.action == KeyEvent.ACTION_DOWN &&
+        (key.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || key.keyCode == KeyEvent.KEYCODE_HEADSETHOOK)
 }
 
 /** [runCatching] that lets cancellation through, so a cancelled browse stays cancelled. */
