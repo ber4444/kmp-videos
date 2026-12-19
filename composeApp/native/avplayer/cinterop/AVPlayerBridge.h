@@ -50,7 +50,23 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 // for the duration of the call.
 + (BOOL)decodeAudioSegment:(NSData *)data callback:(AudioSegmentCallback)callback;
 
+// A player with no item yet: the screen loads one once it knows whether the
+// stream has a quality ladder (see -loadMultivariantPlaylist:).
+- (instancetype)init;
 - (instancetype)initWithURL:(NSURL *)url;
+
+// Plays [url] as is.
+- (void)loadURL:(NSURL *)url;
+
+// Plays a multivariant playlist held in memory, so AVPlayer's own ABR can switch
+// between renditions the server never advertises together. AVPlayer takes no
+// data: or blob: URLs, so the playlist is served under a private URL scheme by an
+// AVAssetResourceLoader delegate. Its variant URIs must be absolute https URLs:
+// AVPlayer then fetches every media playlist and segment itself, and only this
+// one text file goes through the delegate. An AirPlay receiver can't fetch the
+// private scheme; the app shows no AirPlay button, but Control Center can still
+// route to one, and that case is untested.
+- (void)loadMultivariantPlaylist:(NSString *)playlist;
 
 // Transport
 - (void)play;
@@ -72,7 +88,9 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 - (void)replaceCurrentItemWithItem:(AVPlayerItem *)item;
 
 // Creates a clipping UIView hosting this bridge's playerLayer.
-// It automatically resizes the player layer to match its bounds and zoom.
+// It automatically resizes the player layer to match its bounds and zoom, and
+// caps the item's preferredMaximumResolution to the pixels the layer covers, so
+// ABR never fetches a tier larger than the picture is drawn.
 - (UIView *)createPlayerView;
 
 // Offsets are fractions of the viewport, independent of Compose pixels / UIKit points.
@@ -85,5 +103,11 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 // Metrics
 - (CGSize)videoSize;
 - (CMTime)bufferedDuration;
+// Video frames drawn per second right now; 0 while only sound plays. The video
+// track itself is no sign of a picture: AVPlayer keeps it to hold the last frame.
+- (float)videoFrameRate;
+// The declared BANDWIDTH of the variant last switched to, or 0 or less while it is
+// unknown. It follows the download, which runs ahead of the picture on screen.
+- (double)indicatedBitRate;
 
 @end

@@ -17,15 +17,17 @@ import com.livingpresence.mediakit.ProbedRendition
 /**
  * Quality menu: Auto (let ABR adapt) or a concrete rendition tier from the
  * resolved ladder. Selecting a tier pins `maxVideoSize` to that tier's
- * resolution (and disables video for the audio-only tier); Auto clears the
- * constraint so `AdaptiveTrackSelection` runs freely.
+ * resolution; Auto clears the constraint so `AdaptiveTrackSelection` runs freely.
+ *
+ * The audio-only tier isn't offered. On Android it could only disable the video track,
+ * and ExoPlayer then goes on downloading a video variant for the audio muxed into it.
+ * Offering it means swapping the item, as `BackgroundAudioPolicy` does for a hidden screen.
  */
 @Composable
 internal fun QualityMenu(
     renditions: List<ProbedRendition>?,
     onSetAuto: () -> Unit,
     onPinToRendition: (ProbedRendition) -> Unit,
-    onDisableVideo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -48,15 +50,6 @@ internal fun QualityMenu(
                         text = { Text("${rendition.height}p") },
                         onClick = {
                             onPinToRendition(rendition)
-                            expanded = false
-                        },
-                    )
-                }
-                renditions.firstOrNull { it.isAudioOnly }?.let { audio ->
-                    DropdownMenuItem(
-                        text = { Text("Audio only") },
-                        onClick = {
-                            onDisableVideo()
                             expanded = false
                         },
                     )
