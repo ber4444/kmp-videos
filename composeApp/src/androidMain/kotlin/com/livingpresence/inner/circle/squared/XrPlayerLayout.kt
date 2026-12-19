@@ -1,5 +1,6 @@
 package com.livingpresence.inner.circle.squared
 
+import android.view.ViewGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,12 +10,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.RememberObserver
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.xr.compose.platform.LocalSession
@@ -25,6 +30,7 @@ import androidx.xr.compose.spatial.OrbiterPosition
 import androidx.xr.compose.spatial.Subspace
 import androidx.xr.compose.subspace.SpatialPanel
 import androidx.xr.compose.subspace.SpatialRow
+import androidx.xr.compose.subspace.SubspaceComposable
 import androidx.xr.compose.subspace.layout.SubspaceModifier
 import androidx.xr.compose.subspace.layout.height
 import androidx.xr.compose.subspace.layout.movable
@@ -108,6 +114,81 @@ private fun recommendedContentWidth(): Dp? {
 }
 
 /**
+ * Takes the content of a SpatialPanel or an Orbiter out of its window when whoever
+ * remembered this host leaves the composition.
+ *
+ * Both draw into a window of their own, and androidx.xr.compose (1.0.0-rc01 to
+ * 1.1.0-alpha01) leaves releasing that window to the garbage collector. It also
+ * never disposes a panel's content when the panel goes; that waits for the window
+ * to be released. An Orbiter declared in the panel's content therefore never learns
+ * that it is gone. Its own window, still attached, keeps the Orbiter reachable from
+ * the activity's lifecycle, and the Orbiter keeps the panel. Neither was ever
+ * collected, so every player closed in Full Space left two windows behind, with
+ * their content still running.
+ *
+ * Removing the content's view disposes its composition on the spot and leaves nothing
+ * holding the window, so the next garbage collection releases it. Calling
+ * disposeComposition() alone is not enough: a view that is still attached composes
+ * its content again at the next layout.
+ */
+internal class SpatialContentHost : RememberObserver {
+    private var contentView: AbstractComposeView? = null
+
+    /** Call inside the panel's or Orbiter's content. */
+    @Composable
+    fun Attach() {
+        val view = LocalView.current
+        SideEffect { contentView = view.parent as? AbstractComposeView }
+    }
+
+    override fun onRemembered() = Unit
+
+    override fun onForgotten() = release()
+
+    override fun onAbandoned() = release()
+
+    private fun release() {
+        val view = contentView ?: return
+        contentView = null
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.disposeComposition()
+    }
+}
+
+/**
+ * A SpatialPanel that lets go of its window when it leaves the composition; see
+ * [SpatialContentHost]. Use it instead of SpatialPanel.
+ */
+@Composable
+@SubspaceComposable
+private fun ReleasingSpatialPanel(
+    modifier: SubspaceModifier,
+    content: @Composable () -> Unit,
+) {
+    val host = remember { SpatialContentHost() }
+    SpatialPanel(modifier = modifier) {
+        host.Attach()
+        content()
+    }
+}
+
+/**
+ * An Orbiter that lets go of its window when it leaves the composition; see
+ * [SpatialContentHost]. Use it instead of Orbiter.
+ */
+@Composable
+private fun ReleasingOrbiter(
+    position: OrbiterPosition,
+    content: @Composable () -> Unit,
+) {
+    val host = remember { SpatialContentHost() }
+    Orbiter(position = position) {
+        host.Attach()
+        content()
+    }
+}
+
+/**
  * The player in Android XR's Full Space: [video] in a movable, resizable
  * SpatialPanel, [controls] in an Orbiter anchored under that panel, and, while
  * captions are on, [captions] in a panel of their own beside the video.
@@ -135,7 +216,7 @@ internal fun SpatialPlayerLayout(
     val (panelWidth, panelHeight) = spatialVideoPanelSize(videoAspectRatio, maxVideoWidth)
     Subspace {
         SpatialRow {
-            SpatialPanel(
+            ReleasingSpatialPanel(
                 modifier = SubspaceModifier
                     .width(panelWidth)
                     .height(panelHeight)
@@ -145,7 +226,7 @@ internal fun SpatialPlayerLayout(
                 video()
                 // Declared inside the panel's content, so it anchors to this panel
                 // and moves with it.
-                Orbiter(
+                ReleasingOrbiter(
                     position = OrbiterPosition.BottomCenter(
                         verticalEdgeAlignment = OrbiterPosition.EdgeAlignment.Outside,
                         // Spatial y points up, so the gap below the panel is negative. z
@@ -171,7 +252,7 @@ internal fun SpatialPlayerLayout(
                 }
             }
             if (captions != null) {
-                SpatialPanel(
+                ReleasingSpatialPanel(
                     modifier = SubspaceModifier
                         .width(SpatialCaptionPanelWidth)
                         .height(panelHeight)

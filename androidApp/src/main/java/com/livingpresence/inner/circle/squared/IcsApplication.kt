@@ -25,6 +25,7 @@ class IcsApplication : Application() {
         super.onCreate()
 
         HostBridge.isDebug = { BuildConfig.DEBUG }
+        if (BuildConfig.PLAYBACK_METER) HostBridge.enablePlaybackMeter(this)
 
         // No stream host and no manifest URL are injected here any more. Both are
         // issued per account by :server once someone has connected — see

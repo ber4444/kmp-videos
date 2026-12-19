@@ -91,8 +91,9 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - **`:composeApp`: default to `internal`.** Anything public is exported into the
   `ComposeApp.framework` Objective-C header and becomes API `:androidApp` can
   reach. The only public declarations are host entry points:
-  - for `:androidApp`: `HostBridge`, `PipController`, `DiscordConfig.clientId`,
-    `DiscordAuthBroker.deliver`/`isAuthRedirect`, `TranscriptionSecrets.sonioxTokenEndpoint`
+  - for `:androidApp`: `HostBridge` (including `enablePlaybackMeter`), `PipController`,
+    `DiscordConfig.clientId`, `DiscordAuthBroker.deliver`/`isAuthRedirect`,
+    `TranscriptionSecrets.sonioxTokenEndpoint`
   - for Swift: `mainViewController()` and `handleDeepLink()`
   - for wasm: `main()`
 
@@ -231,6 +232,13 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   activity inside the 5 s grace period, and a swap run from its composition went with
   it, leaving the ladder downloading video for nobody. A disposed screen counts as
   hidden, and closing the player clears the holder.
+- **Measure downloads with the meter, not with `rate` samples read by hand.**
+  `-PplaybackMeter=true` makes a release build log what playback downloads
+  (`PlaybackMeter`), and `tools/meter.sh` turns that into a rate per state. Without
+  the property R8 removes the meter. The player loads the ladder in bursts about 50 s
+  apart, so a rate over a short window can read 0 or 6000 kbps for the same 1.1 Mbps
+  stream. The script measures from one refill to another. The meter's lines must never
+  carry a URI.
 - Captions never run for car playback: `CarLibraryCallback` closes the caption
   stream when a car starts an item or the phone connects, and the Android player
   passes `active = false` to `rememberCaptionController` while its activity is
@@ -245,6 +253,10 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   session. Spatial offsets are y-up: a gap *below* a panel is a negative `y`.
   A `Subspace` holds its content to the recommended content box, so panels side
   by side must fit it together, or the last one is squeezed.
+  Open panels and Orbiters with `ReleasingSpatialPanel` and `ReleasingOrbiter`,
+  never the library's own `SpatialPanel` and `Orbiter`: an Orbiter inside a panel
+  otherwise keeps both windows, and their running content, alive after they close
+  (see `SpatialContentHost`).
   Check XR changes in the Android XR emulator (setup in `docs/android-xr.md`);
   CI only compiles them.
 - Captions run on Soniox only. Deepgram code still compiles, but nothing renders

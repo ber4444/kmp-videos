@@ -1,9 +1,12 @@
 package com.livingpresence.inner.circle.squared
 
+import android.app.Application
+import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.media3.common.util.UnstableApi
 
 /**
  * The bridge between the pure Android application module (:androidApp) and the
@@ -29,6 +32,13 @@ public object HostBridge {
     /** Whether the activity is currently in PiP, observed by the player UI. */
     public val inPipState: MutableState<Boolean> = mutableStateOf(false)
     
+    /**
+     * Logs what playback downloads for `tools/meter.sh` ([PlaybackMeter]). The host calls it
+     * from `Application.onCreate`, and only in a build made with `-PplaybackMeter=true`.
+     */
+    @OptIn(UnstableApi::class)
+    public fun enablePlaybackMeter(application: Application): Unit = PlaybackMeter.enable(application)
+
     private var frameEngineForTrim: PreviewFrameEngine? = null
 
     @Composable
