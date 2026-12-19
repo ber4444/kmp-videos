@@ -10,6 +10,8 @@ import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
 import platform.CoreMedia.CMTimeMakeWithSeconds
@@ -26,6 +28,8 @@ import platform.UIKit.UIImage
 import platform.UIKit.UIImageJPEGRepresentation
 import platform.posix.memcpy
 import kotlin.coroutines.resume
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Extracts gallery and scrub-preview frames through AVPlayer.
@@ -60,11 +64,14 @@ internal class PreviewFrameEngine {
      * that default: for a concert or a review account, which are issued no host,
      * it was a bare `/live/eventN/playlist.m3u8?DVR` path and no frame ever
      * appeared. [eventNumber] only keys the disk cache.
+     *
+     * [patience] says how long a capture may take; see [FramePatience].
      */
     suspend fun getFrame(
         eventNumber: Int,
         timeMs: Long,
         streamUrl: String,
+        patience: FramePatience = FramePatience.SCRUB_PREVIEW,
     ): ImageBitmap? = withContext(Dispatchers.IO) {
         val fileUrl = cacheDir.URLByAppendingPathComponent("${eventNumber}_${timeMs}.jpg")!!
 
@@ -72,7 +79,11 @@ internal class PreviewFrameEngine {
             NSData.dataWithContentsOfURL(fileUrl)?.toImageBitmap()?.let { return@withContext it }
         }
 
-        val image = firstCapturedFrame(frameCandidates(streamUrl)) { url -> captureFrame(url, timeMs) }
+        val capture = suspend {
+            firstCapturedFrame(frameCandidates(streamUrl)) { url -> captureFrame(url, timeMs, patience.timeout) }
+        }
+        val queue = patience.queue
+        val image = (if (queue != null) queue.withPermit { capture() } else capture())
             ?: return@withContext null
         val data = UIImageJPEGRepresentation(image, 0.7) ?: return@withContext null
         data.writeToURL(fileUrl, atomically = true)
@@ -95,7 +106,7 @@ internal class PreviewFrameEngine {
             .mapNotNull { tier -> siblingRenditionUrl(streamUrl, tier) }
             .ifEmpty { listOf(streamUrl) }
 
-    private suspend fun captureFrame(url: String, timeMs: Long): FrameCapture<UIImage> =
+    private suspend fun captureFrame(url: String, timeMs: Long, timeout: Duration): FrameCapture<UIImage> =
         suspendCancellableCoroutine { continuation ->
             val nsUrl = NSURL.URLWithString(url)
             if (nsUrl == null) {
@@ -105,6 +116,7 @@ internal class PreviewFrameEngine {
             val stop = AVPlayerBridge.capturePreviewFrameForURL(
                 url = nsUrl,
                 atTime = CMTimeMakeWithSeconds(timeMs / 1000.0, 600),
+                timeout = timeout.inWholeMilliseconds / 1000.0,
             ) { image, error ->
                 if (continuation.isActive) {
                     if (image == null) {
@@ -124,6 +136,21 @@ internal class PreviewFrameEngine {
             // to the next position. Either way the player needs the link now.
             continuation.invokeOnCancellation { stop?.invoke() }
         }
+}
+
+/**
+ * How long a frame capture may take, and whether it waits its turn.
+ *
+ * A scrub preview is worthless a few seconds late, so it keeps the short limit. A
+ * gallery thumbnail is worth the wait: at 500 kbps the 160p one needs about 170 KB,
+ * some 2.7 s of download alone, and with the 3 s limit it never loaded and so was
+ * never cached either (#185). Opening a concert still cancels the capture (#178),
+ * so the longer wait costs the player nothing. Thumbnails share the link, so only a
+ * few download at once, or on a slow link every tile would run out of time together.
+ */
+internal enum class FramePatience(val timeout: Duration, val queue: Semaphore?) {
+    SCRUB_PREVIEW(3.seconds, null),
+    GALLERY_THUMBNAIL(20.seconds, Semaphore(permits = 3)),
 }
 
 /** What came of reading a frame from one rendition. */

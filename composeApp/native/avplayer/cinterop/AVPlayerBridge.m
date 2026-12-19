@@ -65,7 +65,7 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 // queue, and ends in -finishWithImage:error: exactly once.
 @interface ICSPreviewFrameCapture : NSObject
 - (instancetype)initWithCompletion:(PreviewFrameCallback)completion;
-- (void)startWithURL:(NSURL *)url atTime:(CMTime)time;
+- (void)startWithURL:(NSURL *)url atTime:(CMTime)time timeout:(NSTimeInterval)timeout;
 - (void)cancel;
 @end
 
@@ -76,6 +76,8 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     AVPlayerItemVideoOutput *_output;
     BOOL _didSeek;
     NSUInteger _attempts;
+    // Polls allowed after the seek: all but the first second of the timeout.
+    NSUInteger _maxAttempts;
 }
 
 - (instancetype)initWithCompletion:(PreviewFrameCallback)completion {
@@ -86,8 +88,10 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     return self;
 }
 
-- (void)startWithURL:(NSURL *)url atTime:(CMTime)time {
+- (void)startWithURL:(NSURL *)url atTime:(CMTime)time timeout:(NSTimeInterval)timeout {
     if (_completion == nil) return;
+    // 40 polls of 50 ms for a 3 s timeout, as before the timeout was a parameter.
+    _maxAttempts = (NSUInteger)MAX(1.0, (timeout - 1.0) / 0.05);
 
     _output = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{
         (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
@@ -106,7 +110,7 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     }];
     [self poll];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self finishWithImage:nil error:[self errorWithCode:NSURLErrorTimedOut description:@"Timed out preparing the video preview."]];
     });
 }
@@ -138,7 +142,7 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
             return;
         }
         _attempts += 1;
-        if (_attempts >= 40) {
+        if (_attempts >= _maxAttempts) {
             [self finishWithImage:nil error:[self errorWithCode:NSURLErrorTimedOut description:@"Timed out waiting for a decoded video frame."]];
             return;
         }
@@ -171,7 +175,7 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     if (completion == nil) return;
     _completion = nil;
     // Pausing isn't enough: a paused player goes on filling its buffer, and the
-    // timers above keep this one alive for up to 3 s. On a 500 kbps link that took
+    // timers above keep this one alive until the timeout. On a 500 kbps link that took
     // the bandwidth a concert needed to start with a picture (#176).
     [_player pause];
     [_player replaceCurrentItemWithPlayerItem:nil];
@@ -262,10 +266,11 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 
 + (dispatch_block_t)capturePreviewFrameForURL:(NSURL *)url
                                        atTime:(CMTime)time
+                                      timeout:(NSTimeInterval)timeout
                                    completion:(PreviewFrameCallback)completion {
     ICSPreviewFrameCapture *capture = [[ICSPreviewFrameCapture alloc] initWithCompletion:completion];
     dispatch_async(dispatch_get_main_queue(), ^{
-        [capture startWithURL:url atTime:time];
+        [capture startWithURL:url atTime:time timeout:timeout];
     });
     return ^{
         dispatch_async(dispatch_get_main_queue(), ^{
