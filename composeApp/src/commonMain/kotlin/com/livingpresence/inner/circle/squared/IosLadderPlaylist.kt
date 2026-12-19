@@ -29,3 +29,13 @@ internal val LADDER_WAIT = 5.seconds
  */
 internal fun iosLadderPlaylist(renditions: List<ProbedRendition>): String? =
     if (renditions.size < 2) null else LadderSynthesizer.synthesize(renditions)
+
+/**
+ * Whether AVPlayer's access log puts it on the ladder's audio-only tier.
+ * [indicatedBitrate] is the `BANDWIDTH` the playlist declares for the variant, and
+ * is 0 or less while AVPlayer doesn't know it yet.
+ */
+internal fun isAudioOnlyBitrate(indicatedBitrate: Double, renditions: List<ProbedRendition>?): Boolean {
+    val lowestVideo = renditions?.filter { !it.isAudioOnly }?.minOfOrNull { it.bandwidthBitsPerSecond } ?: return false
+    return indicatedBitrate > 0 && indicatedBitrate < lowestVideo
+}

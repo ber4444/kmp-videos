@@ -103,5 +103,11 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 // Metrics
 - (CGSize)videoSize;
 - (CMTime)bufferedDuration;
+// Video frames drawn per second right now; 0 while only sound plays. The video
+// track itself is no sign of a picture: AVPlayer keeps it to hold the last frame.
+- (float)videoFrameRate;
+// The declared BANDWIDTH of the variant last switched to, or 0 or less while it is
+// unknown. It follows the download, which runs ahead of the picture on screen.
+- (double)indicatedBitRate;
 
 @end

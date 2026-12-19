@@ -384,6 +384,17 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     return item.presentationSize;
 }
 
+- (float)videoFrameRate {
+    for (AVPlayerItemTrack *track in self.player.currentItem.tracks) {
+        if (track.currentVideoFrameRate > 0) return track.currentVideoFrameRate;
+    }
+    return 0;
+}
+
+- (double)indicatedBitRate {
+    return self.player.currentItem.accessLog.events.lastObject.indicatedBitrate;
+}
+
 - (CMTime)bufferedDuration {
     AVPlayerItem *item = self.player.currentItem;
     if (!item || item.loadedTimeRanges.count == 0) return kCMTimeZero;

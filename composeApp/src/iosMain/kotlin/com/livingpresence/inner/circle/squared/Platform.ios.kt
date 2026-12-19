@@ -147,6 +147,7 @@ internal actual fun PlatformPlayerScreen(
 
     var isReady by remember(url) { mutableStateOf(false) }
     var isPlaying by remember(url) { mutableStateOf(false) }
+    var isSoundOnly by remember(url) { mutableStateOf(false) }
     var positionMs by remember(url) { mutableStateOf(0L) }
     var durationMs by remember(url) { mutableStateOf(0L) }
     var scrubFraction by remember(url) { mutableStateOf(0f) }
@@ -218,6 +219,13 @@ internal actual fun PlatformPlayerScreen(
                 if (!seconds.isNaN()) positionMs = (seconds * 1000.0).roundToLong()
                 val rate = bridge.rate()
                 isPlaying = rate > 0f
+                // Paused, the frame rate is 0 whatever the tier, so keep the last answer.
+                // Once set, only a drawn frame clears it: the bitrate is back on a video
+                // tier seconds before the picture is.
+                if (isPlaying) {
+                    isSoundOnly = bridge.videoFrameRate() == 0f &&
+                        (isSoundOnly || isAudioOnlyBitrate(bridge.indicatedBitRate(), renditions))
+                }
                 bridge.videoSize().useContents {
                     if (width > 0.0 && height > 0.0) videoAspectRatio = (width / height).toFloat()
                 }
@@ -418,6 +426,13 @@ internal actual fun PlatformPlayerScreen(
                     )
                 }
             }
+
+            // Above the tap area, which would otherwise hide it from VoiceOver. It
+            // takes no touches itself, and makes way for the scrub preview.
+            SoundOnlyNotice(
+                visible = isSoundOnly && !isScrubbing,
+                modifier = Modifier.align(Alignment.Center),
+            )
     }
 }
 

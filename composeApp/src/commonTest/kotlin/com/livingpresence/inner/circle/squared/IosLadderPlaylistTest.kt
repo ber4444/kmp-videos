@@ -50,4 +50,22 @@ class IosLadderPlaylistTest {
         assertNull(iosLadderPlaylist(listOf(p720)))
         assertNull(iosLadderPlaylist(emptyList()))
     }
+
+    @Test
+    fun onlyTheAudioTiersBitrateCountsAsSoundOnly() {
+        val ladder = listOf(p720, p360, p160, audio)
+
+        assertTrue(isAudioOnlyBitrate(audio.bandwidthBitsPerSecond.toDouble(), ladder))
+        listOf(p720, p360, p160).forEach {
+            assertFalse(isAudioOnlyBitrate(it.bandwidthBitsPerSecond.toDouble(), ladder), it.tier.name)
+        }
+    }
+
+    @Test
+    fun anUnknownBitrateOrLadderIsNotSoundOnly() {
+        assertFalse(isAudioOnlyBitrate(0.0, listOf(p720, audio)))
+        assertFalse(isAudioOnlyBitrate(-1.0, listOf(p720, audio)))
+        assertFalse(isAudioOnlyBitrate(51_000.0, null))
+        assertFalse(isAudioOnlyBitrate(51_000.0, emptyList()))
+    }
 }
