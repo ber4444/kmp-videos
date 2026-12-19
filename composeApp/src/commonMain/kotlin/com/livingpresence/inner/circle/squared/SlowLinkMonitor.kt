@@ -3,7 +3,8 @@ package com.livingpresence.inner.circle.squared
 import com.livingpresence.mediakit.ProbedRendition
 
 /**
- * What the iOS player says over the picture when the connection can't keep up.
+ * What the player says over the picture when the connection can't keep up. All of it is
+ * for iOS, except that Android shares [RECONNECTING].
  *
  * [SOUND_ONLY] is for AVPlayer on the ladder's audio-only tier: sound plays, but
  * there is no moving picture. [WAITING] is for a stall after playback started,
@@ -15,7 +16,10 @@ internal enum class SlowLinkNotice(val text: String?) {
     SOUND_ONLY("Slow connection, sound only"),
     WAITING("Slow connection, waiting for the stream"),
 
-    /** [GiveUpRecovery] is waiting for the connection, or loading the stream again. */
+    /**
+     * [GiveUpRecovery] is waiting for the connection, or loading the stream again. On
+     * Android, `LostLinkPolicy` is waiting for the connection.
+     */
     RECONNECTING("Connection lost, reconnecting"),
 
     /** [GiveUpRecovery] has stopped trying. Also for a stream that never loaded. */

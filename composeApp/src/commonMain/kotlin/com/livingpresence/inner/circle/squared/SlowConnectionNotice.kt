@@ -19,14 +19,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 /**
- * Says why the picture isn't moving on a slow link (see [SlowLinkMonitor]):
- * either AVPlayer is on the ladder's audio-only tier and only sound plays (see
- * [iosLadderPlaylist]), or it has stalled and is waiting for data, or it has given
- * up on the stream (see [GiveUpRecovery]). Without it, a concert on such a link
- * looks broken, with nothing but an empty or frozen frame.
+ * Says why the picture isn't moving on a slow or lost link. Without it, a concert on such
+ * a link looks broken, with nothing but an empty or frozen frame.
  *
- * iOS only. ExoPlayer never plays the audio-only tier from a ladder that also
- * lists video.
+ * On iOS (see [SlowLinkMonitor]), either AVPlayer is on the ladder's audio-only tier and
+ * only sound plays, or it has stalled and is waiting for data, or it has given up on the
+ * stream (see [GiveUpRecovery]).
+ *
+ * Android shows only [SlowLinkNotice.RECONNECTING], while ExoPlayer waits for a lost
+ * connection (`LostLinkPolicy`). ExoPlayer never plays the audio-only tier from a ladder
+ * that also lists video.
  */
 @Composable
 internal fun SlowConnectionNotice(notice: SlowLinkNotice, modifier: Modifier = Modifier) {

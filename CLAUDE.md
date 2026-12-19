@@ -161,6 +161,15 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   after a give-up, so check `hasGivenUp` too. Test player changes with the link cut for
   40 s, not only slowed, and with connections *refused*: on a link that merely goes
   quiet AVPlayer often recovers by itself.
+- **On Android the service player waits out a lost connection instead of failing.**
+  With Media3's defaults it fails once its buffer runs out, and stays failed when the
+  connection returns. `LostLinkPolicy` retries such loads for as long as it takes, so the
+  player stays in `STATE_BUFFERING` and the service in the foreground: Android 17 won't let
+  a failed player start its sound again from the background. The screen says so meanwhile
+  (`LostLink`), and Pause works. Media3 still fails it after 10 minutes of buffering. An event
+  opened offline fails after the usual few tries, because it has no ladder until Retry resolves one,
+  and so does a refusal by the server. Test with Wi-Fi and mobile data *off* as well as
+  with a link that goes quiet: only the first made Media3 fail within 20 s.
 - **R8**: `androidApp/proguard-rules.pro` deliberately has no blanket
   `-keep class pkg.** { *; }` rules. Libraries ship their consumer rules, and AGP
   keeps manifest components. Add a targeted rule only for a demonstrated
