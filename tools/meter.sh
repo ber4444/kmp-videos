@@ -13,13 +13,13 @@
 # starting one, for example to set up the next state. q, or the end of the input, stops.
 # The first SETTLE seconds (default 10) of a run are dropped.
 #
-# The player loads the ladder in bursts: it fills its buffer to 50 s, then loads nothing
-# until it has run down. So a rate over an arbitrary window is mostly luck. Two rates are
-# printed instead:
-#   received  all the app received (TCP/IP overhead and all), from the first refill of the
-#             buffer to the last one in the run. Needs two refills: stay in a state for 3
-#             minutes. A stream that loads a segment at a time, as the audio-only one does,
-#             has no refills; its rate is taken over the whole run, and 90 s is enough.
+# The player fills its buffer in a burst as it starts, then loads a segment at a time. On a
+# low-RAM phone, and in builds from before #162, it loads the ladder in bursts throughout,
+# and a rate over an arbitrary window is mostly luck. Two rates are printed:
+#   received  all the app received (TCP/IP overhead and all): the mean of the samples, less
+#             any that reach back into the settling time. 90 s in a state is enough. With
+#             bursts, it is taken from the first refill of the buffer to the last one in the
+#             run. That needs two refills, so stay in a state for 3 minutes.
 #   stream    the bits in the segments loaded, per second of playing time they hold.
 # With steady playback the two agree to within a few percent. If they don't, something else
 # was downloading, or the network was too slow to fill the buffer.
@@ -28,7 +28,7 @@ set -euo pipefail
 settle="${SETTLE:-10}"
 
 summary() {
-  awk -v settle="$settle" '
+  awk -v settle="$settle" -v period=10 '
     function value(key,   i) {
       for (i = 1; i <= NF; i++) if (index($i, key "=") == 1) return substr($i, length(key) + 2)
       return "-"
@@ -69,7 +69,9 @@ summary() {
     !run || $1 < from { next }
     / rate kbps=/ {
       item[run] = note(item[run], value("loaded")); video[run] = note(video[run], value("video"))
-      if (value("kbps") != "-") { samples[run]++; sampled[run] += value("kbps") }
+      # A sample covers the period before it (PlaybackMeter.SAMPLE_PERIOD), so the first one
+      # after the settling time still has the opening burst in it.
+      if (value("kbps") != "-" && $1 - period >= from) { samples[run]++; sampled[run] += value("kbps") }
     }
     / refill rx=/ {
       if (!refills[run]++) { firstAt[run] = value("at"); firstRx[run] = value("rx") }
