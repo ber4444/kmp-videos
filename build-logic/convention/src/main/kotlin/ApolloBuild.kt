@@ -9,16 +9,13 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
  * plugin runs or outside Gradle altogether:
  * - JDK 21: `gradle/gradle-daemon-jvm.properties` (regenerate with
  *   `./gradlew updateDaemonJvm --jvm-version=21`), every `setup-java` step in
- *   `.github/workflows/`, both `codemagic.yaml` workflows, the `server/Dockerfile`
- *   base images, and this build's own `jvmToolchain` in
+ *   `.github/workflows/` (the store release workflows included), the
+ *   `server/Dockerfile` base images, and this build's own `jvmToolchain` in
  *   `build-logic/convention/build.gradle.kts`.
  * - iOS deploys to 16.0, set in `iosApp/project.yml`.
  */
 internal object ApolloBuild {
-    /**
-     * The one JDK the whole build uses. 21 is the ceiling: Codemagic's Linux image
-     * installs no JDK above it, and its macOS image jumps from 21 to 26.
-     */
+    /** The one JDK the whole build uses; raise it with the copies listed above. */
     const val JDK: Int = 21
     val JAVA_VERSION: JavaVersion = JavaVersion.VERSION_21
     val JVM_TARGET: JvmTarget = JvmTarget.JVM_21

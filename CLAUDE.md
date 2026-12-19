@@ -54,27 +54,29 @@ cd iosApp && xcodegen generate && xcodebuild -project ICSApp.xcodeproj -scheme I
 ./gradlew :mediakit:dokkaGenerateHtml
 ```
 
-Store builds are not in GitHub Actions: `codemagic.yaml` holds an
-`android-release` (Play internal track) and an `ios-release` (TestFlight)
-workflow, each scheduled weekly from the Codemagic dashboard (Sundays 22:00 PST)
-and otherwise started by hand; merging to `main` ships nothing. Both look up the next
-build number from the store at build time, so don't bump `versionCode` or
-`CURRENT_PROJECT_VERSION` for them; bump only the user-visible `versionName` /
-`MARKETING_VERSION`. The "Codemagic" section of `docs/building.md` lists the
-dashboard-side pieces (variable groups, keystore reference, ASC integration).
+Store builds run on GitHub Actions: `app-release.yml` runs Mondays 06:23 UTC
+(or by hand), picks one version name and calls `android-play-internal.yml` (Play
+internal track) and `ios-testflight.yml` (TestFlight); merging to `main` ships nothing.
+Both look up the next build number from the store at build time, so don't bump
+`versionCode` or `CURRENT_PROJECT_VERSION` for them. Don't bump the version name
+either: `app-release.yml` takes it from the newest `vMAJOR.MINOR.PATCH` tag, bumps its
+minor part (`tools/release/app_version.py`), passes it as `-PappVersionName` /
+`MARKETING_VERSION`, and tags the commit with a GitHub release once a store accepts
+the upload. The "Store releases on GitHub Actions" section of `docs/building.md`
+explains the tags and lists the secrets and variables the workflows need.
 
-The Robolectric suites live in `composeApp/src/androidHostTest`. CI runs on Linux,
-so iOS tasks are disabled there and nothing in CI compiles Kotlin/Native. If you
-touch `iosMain`, Swift, or the cinterop, build the iOS framework locally.
+The Robolectric suites live in `composeApp/src/androidHostTest`. `build.yml` runs on
+Linux, so iOS tasks are disabled there and it compiles no Kotlin/Native; only
+`ios-testflight.yml` (macOS) does, on release runs and on pull requests that change
+that workflow. If you touch `iosMain`, Swift, or the cinterop, build the iOS framework
+locally.
 
 Toolchain: **JDK 21 everywhere, one version.** The Gradle daemon
 (`gradle/gradle-daemon-jvm.properties`), compilation (`jvmToolchain`, `jvmTarget` and
 `:androidApp`'s `compileOptions`, all set once in `build-logic`'s `ApolloBuild`),
-`build-logic`'s own `jvmToolchain(21)`, every `setup-java` step in both GitHub
-Actions workflows, both `codemagic.yaml` workflows (`java: 21`), and the
-`server/Dockerfile` base images. 21 is the
-ceiling: Codemagic's Linux image installs no JDK above it, and its macOS image
-jumps from 21 to 26. Regenerate the daemon file with
+`build-logic`'s own `jvmToolchain(21)`, every `setup-java` step in the GitHub
+Actions workflows (including the two store workflows), and the `server/Dockerfile`
+base images. Raise it in all of these together, never in one. Regenerate the daemon file with
 `./gradlew updateDaemonJvm --jvm-version=21` rather than hand-editing it — the
 `toolchainUrl` entries are per-platform foojay package downloads that have to match
 `toolchainVersion`. Versions live in `gradle/libs.versions.toml`, but the Kotlin, AGP and

@@ -329,8 +329,8 @@ val generateIosSecretsXcconfig = tasks.register("generateIosSecretsXcconfig") {
     val outputFile = rootProject.file("iosApp/Secrets.xcconfig")
     outputs.file(outputFile)
     // The environment wins over the file so a CI job can supply these without
-    // writing a secrets.properties first — Codemagic currently does write one,
-    // but nothing about the task should require it to.
+    // writing a secrets.properties first — the store workflows currently do write
+    // one, but nothing about the task should require it to.
     val values = iosSecretKeys.associateWith {
         System.getenv(it) ?: transcriptionSecrets.getProperty(it, "")
     }
