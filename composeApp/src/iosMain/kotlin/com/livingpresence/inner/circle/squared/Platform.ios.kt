@@ -309,27 +309,29 @@ internal actual fun PlatformPlayerScreen(
     }
 
     val engine = remember { PreviewFrameEngine() }
-    var previewBitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    // The frame and the position it was captured at, kept together: a frame shows only
+    // under its own time (#184).
+    var preview by remember(url) { mutableStateOf<ScrubPreviewFrame?>(null) }
     val eventNumber = remember(url) { parseEventNumber(url) }
     
     val scrubTargetPositionMs = if (isScrubbing && durationMs > 0L) {
         (durationMs * scrubFraction).roundToLong().coerceIn(0L, durationMs)
     } else 0L
+    // Quantized to 2 s for better cache hits. The frame for this position is the
+    // only one the bubble may show; until it arrives the bubble is blank, as it is
+    // at the start of a drag, never the previous spot's picture under the new time.
+    val previewPositionMs = scrubPreviewPosition(scrubTargetPositionMs)
+    val previewBitmap = preview?.takeIf { it.positionMs == previewPositionMs }?.bitmap
     
-    LaunchedEffect(isScrubbing, scrubTargetPositionMs) {
+    LaunchedEffect(isScrubbing, previewPositionMs) {
         if (!isScrubbing || durationMs <= 0L || eventNumber == null) {
-            previewBitmap = null
+            preview = null
             return@LaunchedEffect
         }
-        
-        // Quantize to nearest 2s for better cache hits
-        val requestedPosition = (scrubTargetPositionMs / 2000L) * 2000L
         // The played URL, not the configured default: a concert or review
         // account is issued no host, so only this URL says where `_160p` lives.
-        val frame = engine.getFrame(eventNumber, requestedPosition, url)
-        if (isScrubbing && scrubTargetPositionMs == (durationMs * scrubFraction).roundToLong().coerceIn(0L, durationMs)) {
-            previewBitmap = frame
-        }
+        val frame = engine.getFrame(eventNumber, previewPositionMs, url)
+        preview = frame?.let { ScrubPreviewFrame(previewPositionMs, it) }
     }
     
         val pipController = rememberPipController(playerLayer)
@@ -680,6 +682,12 @@ internal actual fun LiveEventThumbnail(
 }
 
 internal actual val showsAppLinks: Boolean = false
+
+/** A scrub preview frame and the position, in ms, it was captured at. */
+private class ScrubPreviewFrame(val positionMs: Long, val bitmap: ImageBitmap)
+
+/** The position the scrub preview captures for [targetMs]: rounded down to 2 s, so nearby drags share a frame. */
+private fun scrubPreviewPosition(targetMs: Long): Long = (targetMs / 2000L) * 2000L
 
 /** How long the app stays in the background before playback drops to the audio-only tier, as on Android. */
 private val BACKGROUND_AUDIO_GRACE = 5.seconds
