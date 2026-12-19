@@ -14,6 +14,12 @@ internal enum class SlowLinkNotice(val text: String?) {
     NONE(null),
     SOUND_ONLY("Slow connection, sound only"),
     WAITING("Slow connection, waiting for the stream"),
+
+    /** [GiveUpRecovery] is waiting for the connection, or loading the stream again. */
+    RECONNECTING("Connection lost, reconnecting"),
+
+    /** [GiveUpRecovery] has stopped trying. Also for a stream that never loaded. */
+    STOPPED("Couldn't load the stream. Press Play to try again."),
 }
 
 /**

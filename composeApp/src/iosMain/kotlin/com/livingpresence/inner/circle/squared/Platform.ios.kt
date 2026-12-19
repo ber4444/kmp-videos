@@ -36,6 +36,8 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +54,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.ui.viewinterop.UIKitView
 import androidx.compose.ui.viewinterop.UIKitInteropProperties
 import cnames.supported.AVPlayerBridge
@@ -71,6 +74,7 @@ import platform.Foundation.NSError
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
+import platform.Foundation.NSURLRequestReloadIgnoringLocalCacheData
 import platform.darwin.NSObject
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIView
@@ -156,6 +160,19 @@ internal actual fun PlatformPlayerScreen(
     val slowLink = remember(url) { SlowLinkMonitor() }
     val clockStart = remember(url) { TimeSource.Monotonic.markNow() }
     var slowLinkNotice by remember(url) { mutableStateOf(SlowLinkNotice.NONE) }
+    var renditions by remember(url) { mutableStateOf<List<com.livingpresence.mediakit.ProbedRendition>?>(null) }
+    // Longer dropouts: AVPlayer gives up, and the stream has to be loaded again.
+    val recovery = remember(bridge) {
+        val player = BridgeGiveUpPlayer(bridge) {
+            // An event opened without a connection has found no ladder, and would play
+            // on as plain 720p, with no lower tier for a slow link and no captions.
+            val found = renditions ?: withTimeoutOrNull(LADDER_WAIT) { resolveRenditions(url) }
+            renditions = found
+            found?.let { iosLadderPlaylist(it) }
+        }
+        GiveUpRecovery(player, askForStream = { askForFreshStream(url) })
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { recovery.viewerReturned() }
     var positionMs by remember(url) { mutableStateOf(0L) }
     var durationMs by remember(url) { mutableStateOf(0L) }
     var scrubFraction by remember(url) { mutableStateOf(0f) }
@@ -166,36 +183,20 @@ internal actual fun PlatformPlayerScreen(
     // rememberCaptionController for why that now outweighs the per-video reset it replaced.
     val captionController = rememberCaptionController(available = captionsAvailable)
     var showStats by remember(url) { mutableStateOf(false) }
-    var renditions by remember(url) { mutableStateOf<List<com.livingpresence.mediakit.ProbedRendition>?>(null) }
 
         LaunchedEffect(url) {
-            val eventNumber = parseEventNumber(url) ?: return@LaunchedEffect
-            // Resolve siblings against the host of the URL being played, not
-            // the configured default. An account restricted to a manifest is
-            // issued no host, so Default would build an unresolvable URL and
-            // silently find no ladder — and therefore no captions.
-            val config = com.livingpresence.mediakit.MediaKitConfig.forStreamUrl(url)
-                ?: com.livingpresence.mediakit.MediaKitConfig.Default
-            val ladderResolver = com.livingpresence.mediakit.LadderResolver(createHttpClient(), config)
-            val ladder = async {
-                try {
-                    ladderResolver.resolve(eventNumber)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    null
-                }
-            }
+            val ladder = async { resolveRenditions(url) }
             if (streamsLadder) {
                 // Playback waits for the ladder, but not for long: a slow probe
                 // starts the plain 720p stream instead, and the ladder still
                 // arrives below for captions.
                 val playlist = withTimeoutOrNull(LADDER_WAIT) { ladder.await() }
-                    ?.let { iosLadderPlaylist(it.renditions) }
+                    ?.let { iosLadderPlaylist(it) }
                 if (playlist != null) bridge.loadMultivariantPlaylist(playlist) else bridge.loadURL(nsUrl)
                 bridge.play()
             }
-            renditions = ladder.await()?.renditions
+            // Null, offline, must not undo what the recovery has found meanwhile.
+            ladder.await()?.let { renditions = it }
         }
     
         // Live captions read the audio-only `_aac` rendition over HTTP instead of
@@ -214,13 +215,32 @@ internal actual fun PlatformPlayerScreen(
             CaptionSegmentFeeder(captionHttp).stream(audioChunklistUrl) { positionMs / 1000.0 }
         }
 
-        // Slow-link checks run on their own wall-clock timer, not in the time
-        // observer below: AVPlayer calls that observer as playback time advances,
-        // so it goes quiet for exactly as long as a stall lasts.
+        // What the player is doing is polled on a wall-clock timer, not read in the
+        // time observer below: AVPlayer calls that observer as playback time advances,
+        // so it goes quiet for exactly as long as playback is frozen. That includes the
+        // play/pause button, which would otherwise stay on "Pause" after pausing during
+        // a freeze, with no way to resume.
         LaunchedEffect(bridge) {
             while (true) {
+                val nowMs = clockStart.elapsedNow().inWholeMilliseconds
+                if (localFile == null) {
+                    recovery.check(nowMs, scope = this)
+                } else if (bridge.hasGivenUp() && bridge.rate() > 0f) {
+                    // A download plays from this device, so there is no connection to wait
+                    // for. Play pressed outside this screen only has to load it again.
+                    bridge.play()
+                }
+                // The time observer below is quiet during a freeze, when the viewer can
+                // still move the slider.
+                val seconds = CMTimeGetSeconds(bridge.currentTime())
+                if (seconds.isFinite()) positionMs = (seconds * 1000.0).roundToLong()
+                // AVPlayer pauses itself when it gives up, but the viewer didn't.
+                val recovering = recovery.state == RecoveryState.RECONNECTING
+                isWaiting = recovering || bridge.isWaitingToPlay()
+                isPlaying = recovering || bridge.rate() > 0f
+
                 val sample = PlayerSample(
-                    nowMs = clockStart.elapsedNow().inWholeMilliseconds,
+                    nowMs = nowMs,
                     wantsToPlay = bridge.rate() > 0f,
                     isPlaying = bridge.isPlaybackActive(),
                     isStalled = bridge.isStalled(),
@@ -235,11 +255,16 @@ internal actual fun PlatformPlayerScreen(
                     )
                     bridge.playImmediately()
                 }
-                if (slowLink.notice != slowLinkNotice) {
-                    println("player: slow link notice ${slowLinkNotice.name} -> ${slowLink.notice.name}")
-                    slowLinkNotice = slowLink.notice
+                val notice = when (recovery.state) {
+                    RecoveryState.IDLE -> slowLink.notice
+                    RecoveryState.RECONNECTING -> SlowLinkNotice.RECONNECTING
+                    RecoveryState.STOPPED -> SlowLinkNotice.STOPPED
                 }
-                delay(SLOW_LINK_POLL)
+                if (notice != slowLinkNotice) {
+                    println("player: slow link notice ${slowLinkNotice.name} -> ${notice.name}")
+                    slowLinkNotice = notice
+                }
+                delay(PLAYER_POLL)
             }
         }
 
@@ -254,8 +279,6 @@ internal actual fun PlatformPlayerScreen(
             ) { time: CValue<CMTime> ->
                 val seconds = CMTimeGetSeconds(time)
                 if (!seconds.isNaN()) positionMs = (seconds * 1000.0).roundToLong()
-                val rate = bridge.rate()
-                isPlaying = rate > 0f
                 bridge.videoSize().useContents {
                     if (width > 0.0 && height > 0.0) videoAspectRatio = (width / height).toFloat()
                 }
@@ -271,17 +294,6 @@ internal actual fun PlatformPlayerScreen(
             }
         }
     
-    // Polled, because the observer above follows the playback clock, which stands
-    // still for as long as playback is frozen. That includes the play/pause button:
-    // without this, pausing during a freeze left it on "Pause", with no way to resume.
-    LaunchedEffect(url) {
-        while (true) {
-            isWaiting = bridge.isWaitingToPlay()
-            isPlaying = bridge.rate() > 0f
-            delay(250.milliseconds)
-        }
-    }
-
     // Keep the slider thumb tracking playback while not being dragged — shared with
     // Android/web via [playbackTrackingFraction]. AVPlayer's live HLS window grows
     // (duration keeps increasing), so a fraction set once would drift from the true
@@ -379,13 +391,22 @@ internal actual fun PlatformPlayerScreen(
                                     .toLong()
                                     .coerceIn(0L, durationMs)
                                 bridge.seekToTime(CMTimeMakeWithSeconds(target / 1000.0, 600))
+                                positionMs = target // Now, not at the next poll.
                                 isScrubbing = false
                             },
                             onPlayPauseToggle = {
-                                if (isPlaying) bridge.pause() else bridge.play()
+                                if (isPlaying) {
+                                    recovery.viewerPaused()
+                                    bridge.pause()
+                                } else {
+                                    recovery.viewerPlayed()
+                                    bridge.play()
+                                }
+                                isPlaying = !isPlaying // Now, not at the next poll.
                             },
                             onJumpToLive = {
                                 bridge.seekToTime(CMTimeMakeWithSeconds(durationMs / 1000.0, 600))
+                                recovery.viewerPlayed()
                                 bridge.play()
                             },
                             onThumbCenterXChanged = { thumbCenterRootX = it },
@@ -600,5 +621,58 @@ internal actual fun LiveEventThumbnail(
 
 internal actual val showsAppLinks: Boolean = false
 
-/** How often the player screen checks for a slow link; see [SlowLinkMonitor]. */
-private val SLOW_LINK_POLL = 250.milliseconds
+/** How often the player screen looks at AVPlayer; see [SlowLinkMonitor] and [GiveUpRecovery]. */
+private val PLAYER_POLL = 250.milliseconds
+
+/** The quality tiers of the numbered event at [url]. Null for any other stream, or if none answers. */
+private suspend fun resolveRenditions(url: String): List<com.livingpresence.mediakit.ProbedRendition>? {
+    val eventNumber = parseEventNumber(url) ?: return null
+    // Resolve siblings against the host of the URL being played, not
+    // the configured default. An account restricted to a manifest is
+    // issued no host, so Default would build an unresolvable URL and
+    // silently find no ladder — and therefore no captions.
+    val config = com.livingpresence.mediakit.MediaKitConfig.forStreamUrl(url)
+        ?: com.livingpresence.mediakit.MediaKitConfig.Default
+    return try {
+        com.livingpresence.mediakit.LadderResolver(createHttpClient(), config).resolve(eventNumber)?.renditions
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/** AVPlayer, as [GiveUpRecovery] sees it. [ladder] is the playlist to reload, null to load what it had. */
+private class BridgeGiveUpPlayer(
+    private val bridge: AVPlayerBridge,
+    private val ladder: suspend () -> String?,
+) : GiveUpPlayer {
+    override fun hasGivenUp(): Boolean = bridge.hasGivenUp()
+    override fun wantsToPlay(): Boolean = bridge.rate() > 0f
+    override fun isPlaying(): Boolean = bridge.isPlaybackActive()
+    override fun isStalled(): Boolean = bridge.isStalled()
+    override fun loadProgress(): Double = bridge.loadProgress()
+    override suspend fun reloadAndPlay() {
+        val playlist = ladder()
+        // The viewer may have paused meanwhile, and a reload plays.
+        currentCoroutineContext().ensureActive()
+        println("player: the stream answers again; loading it afresh, gave up: ${bridge.hasGivenUp()}")
+        bridge.reloadWithLadder(playlist)
+    }
+}
+
+/**
+ * Asks for [url] over a connection of its own. One left over from before the dropout
+ * can stay dead for a long time after the network is back, and a cached copy would
+ * answer without any network at all.
+ */
+private suspend fun askForFreshStream(url: String): StreamAnswer {
+    val client = HttpClient(Darwin) {
+        engine { configureRequest { setCachePolicy(NSURLRequestReloadIgnoringLocalCacheData) } }
+    }
+    return try {
+        client.askForStream(url)
+    } finally {
+        client.close()
+    }
+}

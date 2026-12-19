@@ -77,6 +77,13 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 // YES once AVPlayer has given up on the item (see -play). It has paused itself by
 // then, so the rate reads zero.
 - (BOOL)hasGivenUp;
+// Loads the stream afresh and plays on from the same position, whatever state the
+// item is in. With a ladder, the player plays that from now on, as it does after
+// -loadMultivariantPlaylist:. Without one it loads what it had.
+- (void)reloadWithLadder:(nullable NSString *)playlist;
+// Changes whenever the item takes in data, so a stall in which it stands still is one
+// that gets nothing. Not a unit of anything.
+- (double)loadProgress;
 - (float)rate;
 // YES while the player should be playing but has no data to play, so it is frozen.
 // The rate can't tell: it keeps the requested speed through a stall.
@@ -97,6 +104,7 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 
 // Time / seeking (CMTime values)
 - (CMTime)duration;
+- (CMTime)currentTime;
 - (void)seekToTime:(CMTime)time;
 
 // Periodic time observation (pass nil for queue to use the main queue).
