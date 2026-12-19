@@ -32,12 +32,14 @@ import kotlinx.coroutines.launch
  *
  * Every line has the tag [TAG], starts with its kind and goes on in `key=value` pairs:
  * - `rate`, every [SAMPLE_PERIOD]: what the whole app received, and the state it was in.
- *   One sample says little. The player fills its buffer, then loads nothing until it runs
- *   low ([MemoryGovernor.adaptiveLoadControl]), so a steady 1 Mbps stream reads as several
- *   Mbps in one sample and zero in the next.
+ *   One sample can mislead. The player fills its buffer in a burst as it starts. Then it
+ *   loads a segment at a time, except on a low-RAM phone, where it loads nothing until the
+ *   buffer runs low ([MemoryGovernor.adaptiveLoadControl]). There a steady 1 Mbps stream
+ *   reads as several Mbps in one sample and zero in the next.
  * - `refill`, as the player starts to load again after such a pause: the bytes the app had
  *   received until then. From one refill to another is a whole number of cycles, so the
- *   bytes between them over the time between them is the real rate.
+ *   bytes between them over the time between them is the real rate. A stream that loads a
+ *   segment at a time has no refills, and the mean of its samples is the rate.
  * - `load`, for each media segment: the height of the variant it came from, its bytes and
  *   how much playing time they hold. The height is what tells a 720p load made for its
  *   audio from an audio-only one. An audio-only chunklist names no variant, so its loads

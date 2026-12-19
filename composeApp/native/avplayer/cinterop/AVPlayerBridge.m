@@ -61,6 +61,131 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 
 @end
 
+// One preview frame, from its own short-lived player. Everything runs on the main
+// queue, and ends in -finishWithImage:error: exactly once.
+@interface ICSPreviewFrameCapture : NSObject
+- (instancetype)initWithCompletion:(PreviewFrameCallback)completion;
+- (void)startWithURL:(NSURL *)url atTime:(CMTime)time;
+- (void)cancel;
+@end
+
+@implementation ICSPreviewFrameCapture {
+    // Nil once the capture has finished, which is how the pending timers know.
+    PreviewFrameCallback _completion;
+    AVPlayer *_player;
+    AVPlayerItemVideoOutput *_output;
+    BOOL _didSeek;
+    NSUInteger _attempts;
+}
+
+- (instancetype)initWithCompletion:(PreviewFrameCallback)completion {
+    self = [super init];
+    if (self) {
+        _completion = [completion copy];
+    }
+    return self;
+}
+
+- (void)startWithURL:(NSURL *)url atTime:(CMTime)time {
+    if (_completion == nil) return;
+
+    _output = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{
+        (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+    }];
+    AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
+    [item addOutput:_output];
+    _player = [AVPlayer playerWithPlayerItem:item];
+
+    [_player seekToTime:time
+        toleranceBefore:kCMTimeZero
+         toleranceAfter:kCMTimeZero
+      completionHandler:^(BOOL finished) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self didSeek:finished];
+        });
+    }];
+    [self poll];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self finishWithImage:nil error:[self errorWithCode:NSURLErrorTimedOut description:@"Timed out preparing the video preview."]];
+    });
+}
+
+- (void)didSeek:(BOOL)finished {
+    if (_completion == nil) return;
+    if (!finished) {
+        [self finishWithImage:nil error:[self errorWithCode:NSURLErrorUnknown description:@"AVPlayer could not seek to the preview position."]];
+        return;
+    }
+    _didSeek = YES;
+    [_player play];
+}
+
+- (void)poll {
+    if (_completion == nil) return;
+
+    AVPlayerItem *item = _player.currentItem;
+    // A rendition the server doesn't have fails here. Waiting it out would make it
+    // look like a slow link, and the caller treats those two differently.
+    if (item.status == AVPlayerItemStatusFailed) {
+        [self finishWithImage:nil error:item.error ?: [self errorWithCode:NSURLErrorUnknown description:@"AVPlayer could not play the stream."]];
+        return;
+    }
+    if (_didSeek) {
+        UIImage *image = [self newestFrameOfItem:item];
+        if (image != nil) {
+            [self finishWithImage:image error:nil];
+            return;
+        }
+        _attempts += 1;
+        if (_attempts >= 40) {
+            [self finishWithImage:nil error:[self errorWithCode:NSURLErrorTimedOut description:@"Timed out waiting for a decoded video frame."]];
+            return;
+        }
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self poll];
+    });
+}
+
+- (UIImage *)newestFrameOfItem:(AVPlayerItem *)item {
+    CMTime itemTime = item.currentTime;
+    if (![_output hasNewPixelBufferForItemTime:itemTime]) return nil;
+    CVPixelBufferRef pixelBuffer = [_output copyPixelBufferForItemTime:itemTime itemTimeForDisplay:nil];
+    if (pixelBuffer == NULL) return nil;
+    CIImage *ciImage = [CIImage imageWithCVPixelBuffer:pixelBuffer];
+    CGImageRef cgImage = [[CIContext contextWithOptions:nil] createCGImage:ciImage fromRect:ciImage.extent];
+    CVPixelBufferRelease(pixelBuffer);
+    if (cgImage == NULL) return nil;
+    UIImage *image = [UIImage imageWithCGImage:cgImage];
+    CGImageRelease(cgImage);
+    return image;
+}
+
+- (void)cancel {
+    [self finishWithImage:nil error:[self errorWithCode:NSURLErrorCancelled description:@"The preview is no longer needed."]];
+}
+
+- (void)finishWithImage:(UIImage *)image error:(NSError *)error {
+    PreviewFrameCallback completion = _completion;
+    if (completion == nil) return;
+    _completion = nil;
+    // Pausing isn't enough: a paused player goes on filling its buffer, and the
+    // timers above keep this one alive for up to 3 s. On a 500 kbps link that took
+    // the bandwidth a concert needed to start with a picture (#176).
+    [_player pause];
+    [_player replaceCurrentItemWithPlayerItem:nil];
+    _player = nil;
+    _output = nil;
+    completion(image, error);
+}
+
+- (NSError *)errorWithCode:(NSInteger)code description:(NSString *)description {
+    return [NSError errorWithDomain:NSURLErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey: description}];
+}
+
+@end
+
 @interface AVPlayerBridgeView : UIView
 @property (nonatomic, strong) AVPlayerLayer *playerLayer;
 @property (nonatomic, assign) CGFloat zoomScale;
@@ -132,83 +257,18 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     return error == nil;
 }
 
-+ (void)capturePreviewFrameForURL:(NSURL *)url
-                            atTime:(CMTime)time
-                        completion:(PreviewFrameCallback)completion {
++ (dispatch_block_t)capturePreviewFrameForURL:(NSURL *)url
+                                       atTime:(CMTime)time
+                                   completion:(PreviewFrameCallback)completion {
+    ICSPreviewFrameCapture *capture = [[ICSPreviewFrameCapture alloc] initWithCompletion:completion];
     dispatch_async(dispatch_get_main_queue(), ^{
-        AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
-        NSDictionary *settings = @{
-            (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
-        };
-        AVPlayerItemVideoOutput *output = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:settings];
-        [item addOutput:output];
-
-        AVPlayer *player = [AVPlayer playerWithPlayerItem:item];
-        CIContext *context = [CIContext contextWithOptions:nil];
-        __block BOOL didComplete = NO;
-        __block NSUInteger attempts = 0;
-        __block void (^copyFrame)(void);
-
-        void (^finish)(UIImage *, NSError *) = ^(UIImage *image, NSError *error) {
-            if (didComplete) return;
-            didComplete = YES;
-            copyFrame = nil;
-            [player pause];
-            completion(image, error);
-        };
-
-        copyFrame = ^{
-            CMTime itemTime = item.currentTime;
-            if ([output hasNewPixelBufferForItemTime:itemTime]) {
-                CVPixelBufferRef pixelBuffer = [output copyPixelBufferForItemTime:itemTime itemTimeForDisplay:nil];
-                if (pixelBuffer != NULL) {
-                    CIImage *ciImage = [CIImage imageWithCVPixelBuffer:pixelBuffer];
-                    CGImageRef cgImage = [context createCGImage:ciImage fromRect:ciImage.extent];
-                    CVPixelBufferRelease(pixelBuffer);
-                    if (cgImage != NULL) {
-                        UIImage *image = [UIImage imageWithCGImage:cgImage];
-                        CGImageRelease(cgImage);
-                        finish(image, nil);
-                        return;
-                    }
-                }
-            }
-
-            attempts += 1;
-            if (attempts >= 40) {
-                NSError *error = [NSError errorWithDomain:@"PreviewFrameEngine"
-                                                     code:1
-                                                 userInfo:@{NSLocalizedDescriptionKey: @"Timed out waiting for a decoded video frame."}];
-                finish(nil, error);
-                return;
-            }
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), copyFrame);
-        };
-
-        [player seekToTime:time
-            toleranceBefore:kCMTimeZero
-             toleranceAfter:kCMTimeZero
-          completionHandler:^(BOOL finished) {
-            if (!finished) {
-                NSError *error = [NSError errorWithDomain:@"PreviewFrameEngine"
-                                                     code:2
-                                                 userInfo:@{NSLocalizedDescriptionKey: @"AVPlayer could not seek to the preview position."}];
-                finish(nil, error);
-                return;
-            }
-            [player play];
-            copyFrame();
-        }];
-
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!didComplete) {
-                NSError *error = [NSError errorWithDomain:@"PreviewFrameEngine"
-                                                     code:3
-                                                 userInfo:@{NSLocalizedDescriptionKey: @"Timed out preparing the video preview."}];
-                finish(nil, error);
-            }
-        });
+        [capture startWithURL:url atTime:time];
     });
+    return ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [capture cancel];
+        });
+    };
 }
 
 + (BOOL)decodeAudioSegment:(NSData *)data callback:(AudioSegmentCallback)callback {
