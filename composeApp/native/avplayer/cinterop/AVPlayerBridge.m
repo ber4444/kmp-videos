@@ -308,6 +308,36 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 - (float)rate { return [self.player rate]; }
 - (void)setMuted:(BOOL)muted { [self.player setMuted:muted]; }
 
+- (BOOL)isPlaybackActive {
+    return self.player.timeControlStatus == AVPlayerTimeControlStatusPlaying;
+}
+
+- (BOOL)isStalled {
+    AVPlayer *player = self.player;
+    if (player.currentItem == nil) return NO;
+    if (player.timeControlStatus != AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate) return NO;
+    return ![player.reasonForWaitingToPlay isEqualToString:AVPlayerWaitingWithNoItemToPlayReason];
+}
+
+- (double)secondsBufferedAhead {
+    AVPlayerItem *item = self.player.currentItem;
+    if (item == nil) return 0;
+    CMTime now = item.currentTime;
+    if (!CMTIME_IS_NUMERIC(now)) return 0;
+    for (NSValue *value in item.loadedTimeRanges) {
+        CMTimeRange range = value.CMTimeRangeValue;
+        if (CMTimeRangeContainsTime(range, now)) {
+            double ahead = CMTimeGetSeconds(CMTimeSubtract(CMTimeRangeGetEnd(range), now));
+            return isfinite(ahead) && ahead > 0 ? ahead : 0;
+        }
+    }
+    return 0;
+}
+
+- (void)playImmediately {
+    [self.player playImmediatelyAtRate:1.0f];
+}
+
 - (CMTime)duration {
     AVPlayerItem *item = self.player.currentItem;
     return item ? item.duration : kCMTimeInvalid;

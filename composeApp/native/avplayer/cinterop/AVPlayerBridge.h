@@ -74,6 +74,18 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 - (float)rate;
 - (void)setMuted:(BOOL)muted;
 
+// Stalls. -rate stays above zero while AVPlayer waits for data, so these read
+// its time control status instead.
+// YES while the picture and sound actually move.
+- (BOOL)isPlaybackActive;
+// YES while AVPlayer has an item, has been asked to play, and waits for data.
+- (BOOL)isStalled;
+// Seconds of media loaded past the playhead, in the loaded range that holds it.
+- (double)secondsBufferedAhead;
+// Plays from whatever is buffered now, instead of waiting until AVPlayer
+// predicts it can play on without stalling.
+- (void)playImmediately;
+
 // Time / seeking (CMTime values)
 - (CMTime)duration;
 - (void)seekToTime:(CMTime)time;

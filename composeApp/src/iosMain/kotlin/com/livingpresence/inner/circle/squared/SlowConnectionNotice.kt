@@ -1,8 +1,9 @@
 package com.livingpresence.inner.circle.squared
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,18 +18,26 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /**
- * Says why there is sound but no moving picture: the connection is too slow for
- * the lowest video tier, so AVPlayer is on the ladder's audio-only one (see
- * [iosLadderPlaylist]). Without it, a concert opened on such a link looks broken,
- * with nothing but an empty frame.
+ * Says why the picture isn't moving on a slow link (see [SlowLinkMonitor]):
+ * either AVPlayer is on the ladder's audio-only tier and only sound plays (see
+ * [iosLadderPlaylist]), or it has stalled and is waiting for data. Without it, a
+ * concert on such a link looks broken, with nothing but an empty or frozen frame.
  *
- * iOS only. ExoPlayer never plays that tier from a ladder that also lists video.
+ * iOS only. ExoPlayer never plays the audio-only tier from a ladder that also
+ * lists video.
  */
 @Composable
-internal fun SoundOnlyNotice(visible: Boolean, modifier: Modifier = Modifier) {
-    AnimatedVisibility(visible = visible, modifier = modifier, enter = fadeIn(), exit = fadeOut()) {
+internal fun SlowConnectionNotice(notice: SlowLinkNotice, modifier: Modifier = Modifier) {
+    // Cross-fades between the two messages, and keeps the words on screen while
+    // the notice fades out.
+    AnimatedContent(
+        targetState = notice,
+        modifier = modifier,
+        transitionSpec = { fadeIn() togetherWith fadeOut() },
+    ) { shown ->
+        val text = shown.text ?: return@AnimatedContent
         Text(
-            text = "Slow connection, sound only",
+            text = text,
             color = Color.White,
             modifier = Modifier
                 .semantics { liveRegion = LiveRegionMode.Polite }
