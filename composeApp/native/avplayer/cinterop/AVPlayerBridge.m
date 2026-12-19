@@ -237,6 +237,9 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 // What is loaded, kept so that play can load it again: one or the other is set.
 @property (nonatomic, strong) NSURL *sourceURL;
 @property (nonatomic, copy) NSString *sourcePlaylist;
+// Set while the app is in the background: this plays instead, and the two above say
+// what to go back to.
+@property (nonatomic, strong) NSURL *audioOnlyURL;
 // Set from whichever thread posts the notification.
 @property (atomic, assign) BOOL itemGaveUp;
 @end
@@ -383,7 +386,9 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 
 - (void)reloadItem {
     CMTime position = self.player.currentTime;
-    if (self.sourcePlaylist) {
+    if (self.audioOnlyURL) {
+        [self installItem:[AVPlayerItem playerItemWithURL:self.audioOnlyURL]];
+    } else if (self.sourcePlaylist) {
         [self loadMultivariantPlaylist:self.sourcePlaylist];
     } else if (self.sourceURL) {
         [self loadURL:self.sourceURL];
@@ -406,6 +411,25 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     [self reloadItem];
     [self.player play];
 }
+
+- (void)enterAudioOnly:(NSURL *)url {
+    // AVPlayer pauses itself when it gives up, but the viewer didn't.
+    BOOL playing = self.player.rate > 0 || [self hasGivenUp];
+    self.audioOnlyURL = url;
+    [self reloadItem];
+    if (playing) [self.player play];
+}
+
+- (void)leaveAudioOnlyWithLadder:(NSString *)playlist {
+    if (self.audioOnlyURL == nil) return;
+    BOOL playing = self.player.rate > 0 || [self hasGivenUp];
+    self.audioOnlyURL = nil;
+    if (playlist) self.sourcePlaylist = playlist;
+    [self reloadItem];
+    if (playing) [self.player play];
+}
+
+- (BOOL)isAudioOnly { return self.audioOnlyURL != nil; }
 
 - (double)loadProgress {
     AVPlayerItem *item = self.player.currentItem;
