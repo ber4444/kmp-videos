@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
@@ -36,7 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.Alignment
@@ -68,8 +69,11 @@ import platform.CoreMedia.CMTime
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.Foundation.NSError
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
 import platform.darwin.NSObject
+import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIView
 import platform.UIKit.UIImageView
 import platform.UIKit.UIImage
@@ -145,7 +149,7 @@ internal actual fun PlatformPlayerScreen(
         }
     }
 
-    var isReady by remember(url) { mutableStateOf(false) }
+    var isWaiting by remember(url) { mutableStateOf(true) }
     var isPlaying by remember(url) { mutableStateOf(false) }
     var isSoundOnly by remember(url) { mutableStateOf(false) }
     var positionMs by remember(url) { mutableStateOf(0L) }
@@ -232,7 +236,6 @@ internal actual fun PlatformPlayerScreen(
                 val durSeconds = CMTimeGetSeconds(bridge.duration())
                 if (!durSeconds.isNaN() && durSeconds > 0.0) {
                     durationMs = (durSeconds * 1000.0).roundToLong()
-                    isReady = true
                 }
             }
     
@@ -242,6 +245,17 @@ internal actual fun PlatformPlayerScreen(
             }
         }
     
+    // Polled, because the observer above follows the playback clock, which stands
+    // still for as long as playback is frozen. That includes the play/pause button:
+    // without this, pausing during a freeze left it on "Pause", with no way to resume.
+    LaunchedEffect(url) {
+        while (true) {
+            isWaiting = bridge.isWaitingToPlay()
+            isPlaying = bridge.rate() > 0f
+            delay(250.milliseconds)
+        }
+    }
+
     // Keep the slider thumb tracking playback while not being dragged — shared with
     // Android/web via [playbackTrackingFraction]. AVPlayer's live HLS window grows
     // (duration keeps increasing), so a fraction set once would drift from the true
@@ -294,13 +308,6 @@ internal actual fun PlatformPlayerScreen(
                     properties = UIKitInteropProperties(interactionMode = null),
                     onRelease = { bridge.replaceCurrentItemWithItem(null) },
                 )
-    
-                if (!isReady) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.align(Alignment.Center),
-                        color = Color.White,
-                    )
-                }
             }
     
             // Match Android: tapping the video only shows or hides controls.
@@ -426,10 +433,15 @@ internal actual fun PlatformPlayerScreen(
                 }
             }
 
-            // Above the tap area, which would otherwise hide it from VoiceOver. It
-            // takes no touches itself, and makes way for the scrub preview.
+            // Above the tap area, which would otherwise hide them from VoiceOver. They
+            // take no touches themselves, and make way for the scrub preview. Only one
+            // shows at a time: while playback waits there is no sound either.
             SoundOnlyNotice(
-                visible = isSoundOnly && !isScrubbing,
+                visible = isSoundOnly && !isWaiting && !isScrubbing,
+                modifier = Modifier.align(Alignment.Center),
+            )
+            BufferingSpinner(
+                visible = isWaiting && !isScrubbing,
                 modifier = Modifier.align(Alignment.Center),
             )
     }
@@ -450,9 +462,9 @@ internal actual fun PlatformPlayerScreen(
  * [configureBackgroundAudio]) and an `UIBackgroundModes: audio` Info.plist entry
  * are prerequisites for PiP to engage at all; both are already in place.
  *
- * **The Simulator does not implement Picture in Picture.** `isPictureInPictureSupported()`
- * still answers true there, so this returns a controller that will never produce a
- * PiP window — which is why this feature can only be judged on a device, and why
+ * **Test it on an iPad Simulator, or a device.** The iPad (A16) one, on iOS 26.5, opens
+ * the window; the iPhone ones say Picture in Picture isn't supported and get null here.
+ * Older iPhone Simulators said it was and then never opened a window, which is why
  * [PipStartFailureLogger] exists rather than leaving a silent no-op.
  */
 @Composable
@@ -463,12 +475,25 @@ private fun rememberPipController(layer: AVPlayerLayer): AVPictureInPictureContr
     // The controller holds its delegate *weakly*, so the logger has to be
     // retained alongside it — remembered on the same key, released together.
     val delegate = remember(layer) { PipStartFailureLogger() }
-    return remember(layer, delegate) {
+    val controller = remember(layer, delegate) {
         AVPictureInPictureController(playerLayer = layer).apply {
             canStartPictureInPictureAutomaticallyFromInline = true
             setDelegate(delegate)
         }
     }
+    // iOS opens the window by itself on the way out, but doesn't close it on the way
+    // back: the viewer returned to an empty player with the concert still in a corner.
+    DisposableEffect(controller) {
+        val observer = NSNotificationCenter.defaultCenter.addObserverForName(
+            name = UIApplicationDidBecomeActiveNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ ->
+            if (controller.isPictureInPictureActive()) controller.stopPictureInPicture()
+        }
+        onDispose { NSNotificationCenter.defaultCenter.removeObserver(observer) }
+    }
+    return controller
 }
 
 /**

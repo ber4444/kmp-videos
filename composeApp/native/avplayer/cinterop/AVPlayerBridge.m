@@ -109,6 +109,11 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 // loader alive for as long as its item plays.
 @property (nonatomic, strong) ICSLadderPlaylistLoader *ladderLoader;
 @property (nonatomic, strong) dispatch_queue_t ladderLoaderQueue;
+// What is loaded, kept so that play can load it again: one or the other is set.
+@property (nonatomic, strong) NSURL *sourceURL;
+@property (nonatomic, copy) NSString *sourcePlaylist;
+// Set from whichever thread posts the notification.
+@property (atomic, assign) BOOL itemGaveUp;
 @end
 
 @implementation AVPlayerBridge
@@ -267,6 +272,14 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
         _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
         _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
         _ladderLoaderQueue = dispatch_queue_create("apollo.ladder-playlist", DISPATCH_QUEUE_SERIAL);
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(itemFailedToPlayToEnd:)
+                                                     name:AVPlayerItemFailedToPlayToEndTimeNotification
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(rateDidChange:)
+                                                     name:AVPlayerRateDidChangeNotification
+                                                   object:_player];
     }
     return self;
 }
@@ -280,11 +293,15 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 }
 
 - (void)loadURL:(NSURL *)url {
+    self.sourceURL = url;
+    self.sourcePlaylist = nil;
     self.ladderLoader = nil;
     [self installItem:[AVPlayerItem playerItemWithURL:url]];
 }
 
 - (void)loadMultivariantPlaylist:(NSString *)playlist {
+    self.sourcePlaylist = playlist;
+    self.sourceURL = nil;
     NSData *data = [playlist dataUsingEncoding:NSUTF8StringEncoding];
     ICSLadderPlaylistLoader *loader = [[ICSLadderPlaylistLoader alloc] initWithPlaylist:data];
     NSURLComponents *components = [[NSURLComponents alloc] init];
@@ -300,12 +317,47 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 - (void)installItem:(AVPlayerItem *)item {
     // A view laid out before the item arrives has already measured the picture.
     item.preferredMaximumResolution = self.playerView.resolutionCap;
+    self.itemGaveUp = NO;
     [self.player replaceCurrentItemWithPlayerItem:item];
 }
 
-- (void)play { [self.player play]; }
+- (void)itemFailedToPlayToEnd:(NSNotification *)notification {
+    if (notification.object == self.player.currentItem) self.itemGaveUp = YES;
+}
+
+// The system's own play buttons, such as the one in the Picture in Picture window,
+// start the AVPlayer without calling -play. On an item it has given up on, that
+// leaves it waiting for ever.
+- (void)rateDidChange:(NSNotification *)notification {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.player.rate > 0 && [self hasGivenUp]) [self play];
+    });
+}
+
+- (void)reloadItem {
+    CMTime position = self.player.currentTime;
+    if (self.sourcePlaylist) {
+        [self loadMultivariantPlaylist:self.sourcePlaylist];
+    } else if (self.sourceURL) {
+        [self loadURL:self.sourceURL];
+    }
+    if (CMTIME_IS_NUMERIC(position) && CMTimeGetSeconds(position) > 0) [self.player seekToTime:position];
+}
+
+- (BOOL)hasGivenUp {
+    AVPlayerItem *item = self.player.currentItem;
+    return item != nil && (self.itemGaveUp || item.status == AVPlayerItemStatusFailed);
+}
+
+- (void)play {
+    if ([self hasGivenUp]) [self reloadItem];
+    [self.player play];
+}
 - (void)pause { [self.player pause]; }
 - (float)rate { return [self.player rate]; }
+- (BOOL)isWaitingToPlay {
+    return self.player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
+}
 - (void)setMuted:(BOOL)muted { [self.player setMuted:muted]; }
 
 - (CMTime)duration {
