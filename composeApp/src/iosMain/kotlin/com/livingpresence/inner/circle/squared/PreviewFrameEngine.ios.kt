@@ -17,6 +17,8 @@ import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSURL
+import platform.Foundation.NSURLErrorDomain
+import platform.Foundation.NSURLErrorTimedOut
 import platform.Foundation.NSUserDomainMask
 import platform.Foundation.dataWithContentsOfURL
 import platform.Foundation.writeToURL
@@ -70,17 +72,16 @@ internal class PreviewFrameEngine {
             NSData.dataWithContentsOfURL(fileUrl)?.toImageBitmap()?.let { return@withContext it }
         }
 
-        for (url in frameCandidates(streamUrl)) {
-            val image = captureFrame(url, timeMs) ?: continue
-            val data = UIImageJPEGRepresentation(image, 0.7) ?: continue
-            data.writeToURL(fileUrl, atomically = true)
-            data.toImageBitmap()?.let { return@withContext it }
-        }
-        null
+        val image = firstCapturedFrame(frameCandidates(streamUrl)) { url -> captureFrame(url, timeMs) }
+            ?: return@withContext null
+        val data = UIImageJPEGRepresentation(image, 0.7) ?: return@withContext null
+        data.writeToURL(fileUrl, atomically = true)
+        data.toImageBitmap()
     }
 
     /**
-     * Mirrors Android: try the cheapest rendition but do not require it.
+     * Mirrors Android: try the cheapest rendition but do not require it, see
+     * [firstCapturedFrame].
      *
      * Sized against the host of [streamUrl] rather than the configured default
      * ([siblingRenditionUrl]). The default is empty for an account issued no
@@ -94,14 +95,14 @@ internal class PreviewFrameEngine {
             .mapNotNull { tier -> siblingRenditionUrl(streamUrl, tier) }
             .ifEmpty { listOf(streamUrl) }
 
-    private suspend fun captureFrame(url: String, timeMs: Long): UIImage? =
+    private suspend fun captureFrame(url: String, timeMs: Long): FrameCapture<UIImage> =
         suspendCancellableCoroutine { continuation ->
             val nsUrl = NSURL.URLWithString(url)
             if (nsUrl == null) {
-                continuation.resume(null)
+                continuation.resume(FrameCapture.Unplayable)
                 return@suspendCancellableCoroutine
             }
-            AVPlayerBridge.capturePreviewFrameForURL(
+            val stop = AVPlayerBridge.capturePreviewFrameForURL(
                 url = nsUrl,
                 atTime = CMTimeMakeWithSeconds(timeMs / 1000.0, 600),
             ) { image, error ->
@@ -109,10 +110,53 @@ internal class PreviewFrameEngine {
                     if (image == null) {
                         println("PreviewFrameEngine: $url failed — ${error?.localizedDescription}")
                     }
-                    continuation.resume(image)
+                    continuation.resume(
+                        when {
+                            image != null -> FrameCapture.Captured(image)
+                            error?.domain == NSURLErrorDomain && error?.code == NSURLErrorTimedOut ->
+                                FrameCapture.TimedOut
+                            else -> FrameCapture.Unplayable
+                        },
+                    )
                 }
             }
+            // The tile leaves the screen as its concert opens, and a scrub moves on
+            // to the next position. Either way the player needs the link now.
+            continuation.invokeOnCancellation { stop?.invoke() }
         }
+}
+
+/** What came of reading a frame from one rendition. */
+internal sealed interface FrameCapture<out T : Any> {
+    data class Captured<T : Any>(val frame: T) : FrameCapture<T>
+
+    /** The rendition can't be played, for example because the server doesn't have it. */
+    data object Unplayable : FrameCapture<Nothing>
+
+    /** No frame came in time: the link is slow, or the server is. */
+    data object TimedOut : FrameCapture<Nothing>
+}
+
+/**
+ * The first frame [capture] gets out of [urls], which run from the cheapest
+ * rendition to the heaviest.
+ *
+ * A rendition that can't be played hands over to the next one. A timeout ends the
+ * search: the next rendition is heavier, so on a link too slow for this one it
+ * would only download more and fail as well (#176).
+ */
+internal suspend fun <T : Any> firstCapturedFrame(
+    urls: List<String>,
+    capture: suspend (url: String) -> FrameCapture<T>,
+): T? {
+    for (url in urls) {
+        when (val result = capture(url)) {
+            is FrameCapture.Captured -> return result.frame
+            FrameCapture.Unplayable -> continue
+            FrameCapture.TimedOut -> return null
+        }
+    }
+    return null
 }
 
 @OptIn(ExperimentalForeignApi::class)
