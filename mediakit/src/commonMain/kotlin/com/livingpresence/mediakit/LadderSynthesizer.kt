@@ -10,6 +10,17 @@ package com.livingpresence.mediakit
  * (Phase 3). Audio-only renditions are emitted as both a video variant (with no
  * `RESOLUTION`) and — when it is the sole audio source — referenced implicitly;
  * per Apple's ladder guidance the audio-only tier is the bottom of the ladder.
+ *
+ * **Declared bitrates.** Each variant declares the `BANDWIDTH` the server's own
+ * playlist gives for that rendition, unchanged, and no `AVERAGE-BANDWIDTH`.
+ * The server's figures run low (measured December 2026: 720p declares 1060 kbps
+ * and averages about 1169; 160p declares 288 and averages about 356), but raising
+ * them here made iOS open a 500 kbps link on sound only, with no picture at all,
+ * so they stay as the server sends them. `AVERAGE-BANDWIDTH` used to be written as
+ * 90% of `BANDWIDTH`, a guess that put every tier further below what it really
+ * uses, and players that prefer it (ExoPlayer, AVPlayer) then picked tiers the
+ * link couldn't carry. Without it they size every tier by `BANDWIDTH`. Correct
+ * figures belong on the server, which knows what its encoder produces.
  */
 public object LadderSynthesizer {
 
@@ -43,15 +54,11 @@ public object LadderSynthesizer {
     private fun streamInfLine(rendition: ProbedRendition): String {
         val attrs = buildList {
             add("BANDWIDTH=${rendition.bandwidthBitsPerSecond}")
-            rendition.averageBandwidth()?.let { add("AVERAGE-BANDWIDTH=$it") }
             rendition.resolutionAttribute?.let { add("RESOLUTION=$it") }
             add("CODECS=\"${rendition.codecs}\"")
         }
         return "#EXT-X-STREAM-INF:${attrs.joinToString(",")}\n"
     }
-
-    private fun ProbedRendition.averageBandwidth(): Int? =
-        (bandwidthBitsPerSecond * 0.9).toInt().takeIf { it > 0 }
 
     private fun emptyMaster(): String =
         buildString {

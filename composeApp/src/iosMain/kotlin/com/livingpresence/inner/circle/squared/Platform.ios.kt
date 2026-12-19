@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
@@ -76,6 +77,8 @@ import platform.UIKit.UIImage
 import platform.UIKit.UIViewContentMode
 import platform.CoreGraphics.CGImageRef
 import kotlin.math.roundToLong
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 /**
  * iOS actuals (Phase 7): AVPlayer-backed playback with background audio and
@@ -147,7 +150,10 @@ internal actual fun PlatformPlayerScreen(
 
     var isReady by remember(url) { mutableStateOf(false) }
     var isPlaying by remember(url) { mutableStateOf(false) }
-    var isSoundOnly by remember(url) { mutableStateOf(false) }
+    // Slow links: what to say over the picture, and when to play from the buffer.
+    val slowLink = remember(url) { SlowLinkMonitor() }
+    val clockStart = remember(url) { TimeSource.Monotonic.markNow() }
+    var slowLinkNotice by remember(url) { mutableStateOf(SlowLinkNotice.NONE) }
     var positionMs by remember(url) { mutableStateOf(0L) }
     var durationMs by remember(url) { mutableStateOf(0L) }
     var scrubFraction by remember(url) { mutableStateOf(0f) }
@@ -206,6 +212,35 @@ internal actual fun PlatformPlayerScreen(
             CaptionSegmentFeeder(captionHttp).stream(audioChunklistUrl) { positionMs / 1000.0 }
         }
 
+        // Slow-link checks run on their own wall-clock timer, not in the time
+        // observer below: AVPlayer calls that observer as playback time advances,
+        // so it goes quiet for exactly as long as a stall lasts.
+        LaunchedEffect(bridge) {
+            while (true) {
+                val sample = PlayerSample(
+                    nowMs = clockStart.elapsedNow().inWholeMilliseconds,
+                    wantsToPlay = bridge.rate() > 0f,
+                    isPlaying = bridge.isPlaybackActive(),
+                    isStalled = bridge.isStalled(),
+                    videoFrameRate = bridge.videoFrameRate(),
+                    indicatedBitrate = bridge.indicatedBitRate(),
+                    bufferedAheadSeconds = bridge.secondsBufferedAhead(),
+                )
+                if (slowLink.update(sample, renditions)) {
+                    println(
+                        "player: stalled with ${sample.bufferedAheadSeconds}s buffered ahead " +
+                            "on ${sample.indicatedBitrate.toLong()} bps; playing from the buffer",
+                    )
+                    bridge.playImmediately()
+                }
+                if (slowLink.notice != slowLinkNotice) {
+                    println("player: slow link notice ${slowLinkNotice.name} -> ${slowLink.notice.name}")
+                    slowLinkNotice = slowLink.notice
+                }
+                delay(SLOW_LINK_POLL)
+            }
+        }
+
         DisposableEffect(url) {
             bridge.play()
 
@@ -219,13 +254,6 @@ internal actual fun PlatformPlayerScreen(
                 if (!seconds.isNaN()) positionMs = (seconds * 1000.0).roundToLong()
                 val rate = bridge.rate()
                 isPlaying = rate > 0f
-                // Paused, the frame rate is 0 whatever the tier, so keep the last answer.
-                // Once set, only a drawn frame clears it: the bitrate is back on a video
-                // tier seconds before the picture is.
-                if (isPlaying) {
-                    isSoundOnly = bridge.videoFrameRate() == 0f &&
-                        (isSoundOnly || isAudioOnlyBitrate(bridge.indicatedBitRate(), renditions))
-                }
                 bridge.videoSize().useContents {
                     if (width > 0.0 && height > 0.0) videoAspectRatio = (width / height).toFloat()
                 }
@@ -428,8 +456,8 @@ internal actual fun PlatformPlayerScreen(
 
             // Above the tap area, which would otherwise hide it from VoiceOver. It
             // takes no touches itself, and makes way for the scrub preview.
-            SoundOnlyNotice(
-                visible = isSoundOnly && !isScrubbing,
+            SlowConnectionNotice(
+                notice = if (isScrubbing) SlowLinkNotice.NONE else slowLinkNotice,
                 modifier = Modifier.align(Alignment.Center),
             )
     }
@@ -542,3 +570,6 @@ internal actual fun LiveEventThumbnail(
 }
 
 internal actual val showsAppLinks: Boolean = false
+
+/** How often the player screen checks for a slow link; see [SlowLinkMonitor]. */
+private val SLOW_LINK_POLL = 250.milliseconds
