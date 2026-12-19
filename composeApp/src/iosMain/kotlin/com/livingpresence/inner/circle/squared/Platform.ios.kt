@@ -162,6 +162,8 @@ internal actual fun PlatformPlayerScreen(
     var isPlaying by remember(url) { mutableStateOf(false) }
     // Slow links: what to say over the picture, and when to play from the buffer.
     val slowLink = remember(url) { SlowLinkMonitor() }
+    // Short dropouts: AVPlayer steps down a tier and is slow to climb back (#182).
+    val qualityRestorer = remember(url) { DropoutQualityRestorer() }
     val clockStart = remember(url) { TimeSource.Monotonic.markNow() }
     var slowLinkNotice by remember(url) { mutableStateOf(SlowLinkNotice.NONE) }
     var renditions by remember(url) { mutableStateOf<List<com.livingpresence.mediakit.ProbedRendition>?>(null) }
@@ -262,6 +264,15 @@ internal actual fun PlatformPlayerScreen(
                             "on ${sample.indicatedBitrate.toLong()} bps; playing from the buffer",
                     )
                     bridge.playImmediately()
+                }
+                // Only a streamed ladder has a higher tier to go back to, and only while
+                // nothing else is reloading the item.
+                val mayRestoreQuality = streamsLadder &&
+                    recovery.state == RecoveryState.IDLE &&
+                    !bridge.isAudioOnly()
+                if (mayRestoreQuality && qualityRestorer.update(sample, bridge.bytesTransferred())) {
+                    println("player: the link is fast again after a dropout; reloading for the tier it had")
+                    bridge.reloadWithLadder(null)
                 }
                 val notice = when (recovery.state) {
                     RecoveryState.IDLE -> slowLink.notice
