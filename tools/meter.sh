@@ -23,6 +23,11 @@
 #   stream    the bits in the segments loaded, per second of playing time they hold.
 # With steady playback the two agree to within a few percent. If they don't, something else
 # was downloading, or the network was too slow to fill the buffer.
+#
+# Each run also gets the stalls it had: how many, the seconds the picture was frozen (counted
+# only after the settling time; set SETTLE=0 to count from the mark), and the heights of the
+# variants it froze on. A stall is a wait for media after the item had played; the wait as an
+# item opens, or after a seek, is not one.
 set -euo pipefail
 
 settle="${SETTLE:-10}"
@@ -48,9 +53,20 @@ summary() {
       for (i = 1; i <= seen[run]; i++) out = out (i > 1 ? " " : "") order[run, i] "x" loads[run, order[run, i]]
       return out == "" ? "none" : out
     }
-    function row(name, cycles, received, stream, item, video, loaded) {
-      printf "%-14s %6s %13s %11s  %-12s %-7s %s\n", name, cycles, received, stream, item, video, loaded
+    function row(name, cycles, received, stream, stalls, frozen, frozeOn, item, video, loaded) {
+      printf "%-14s %6s %13s %11s %6s %8s  %-10s %-12s %-7s %s\n", \
+        name, cycles, received, stream, stalls, frozen, frozeOn, item, video, loaded
     }
+    # Adds the frozen time of the open stall, up to now, to the run it falls in.
+    function closeStall(now,   start) {
+      if (!run || stalledAt == "") return
+      start = stalledAt > from ? stalledAt : from
+      if (now > start) {
+        stalls[run]++; frozen[run] += now - start
+        frozeOn[run] = note(frozeOn[run], stallHeight == "-" ? "audio" : stallHeight "p")
+      }
+    }
+    { lastTime = $1 + 0 }
     # The longest the run went without loading anything, counted up to now.
     function idle(now) {
       if (run && now >= from) {
@@ -60,12 +76,16 @@ summary() {
     }
     $2 == "MARK" {
       idle($1)
+      closeStall($1 + 0)
       if ($3 == "x") { run = 0; next }
       run = ++runs; state[run] = $3; from = $1 + settle; lastLoad[run] = from
       if (!($3 in runsOf)) states[++stateCount] = $3
       runsOf[$3]++
       next
     }
+    # Before the settling-time filter: a stall can start before a run counts and end in it.
+    / stall state=start / { stalledAt = $1 + 0; stallHeight = value("height"); next }
+    / stall state=end / { closeStall($1 + 0); stalledAt = ""; next }
     !run || $1 < from { next }
     / rate kbps=/ {
       item[run] = note(item[run], value("loaded")); video[run] = note(video[run], value("video"))
@@ -86,9 +106,10 @@ summary() {
     }
     END {
       if (!runs) { print "No states were typed, so there is nothing to sum up."; exit }
-      row("state", "cycles", "received kbps", "stream kbps", "item", "video", "segments loaded")
+      closeStall(lastTime)
+      row("state", "cycles", "received kbps", "stream kbps", "stalls", "frozen s", "froze on", "item", "video", "segments loaded")
       for (s = 1; s <= stateCount; s++) {
-        name = states[s]; nth = 0; nr = 0; ns = 0
+        name = states[s]; nth = 0; nr = 0; ns = 0; nf = 0
         for (r = 1; r <= runs; r++) {
           if (state[r] != name) continue
           nth++; received = "-"; stream = "-"
@@ -99,9 +120,12 @@ summary() {
           }
           if (received != "-") allReceived[++nr] = received
           if (ms[r]) { stream = int(bytes[r] * 8 / ms[r] + 0.5); allStream[++ns] = stream }
-          row(name " #" nth, refills[r] ? refills[r] - 1 : 0, received, stream, item[r], video[r], heights(r))
+          frozenS = sprintf("%.1f", frozen[r] + 0); allFrozen[++nf] = frozen[r] + 0
+          row(name " #" nth, refills[r] ? refills[r] - 1 : 0, received, stream, stalls[r] + 0, frozenS, \
+            frozeOn[r] == "" ? "-" : frozeOn[r], item[r], video[r], heights(r))
         }
-        if (nth > 1) row(name " median", "", nr ? median(allReceived, nr) : "-", ns ? median(allStream, ns) : "-", "", "", "")
+        if (nth > 1) row(name " median", "", nr ? median(allReceived, nr) : "-", ns ? median(allStream, ns) : "-", \
+          "", sprintf("%.1f", median(allFrozen, nf)), "", "", "", "")
       }
     }
   ' "$1"

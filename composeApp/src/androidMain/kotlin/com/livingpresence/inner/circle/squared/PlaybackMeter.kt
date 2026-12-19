@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderCounters
@@ -46,6 +47,12 @@ import kotlinx.coroutines.launch
  *   have no height.
  * - `play`, `car` and `decoder`, as each changes, with the elapsed time, to measure the
  *   delay between Android Auto's connection and its audio focus grab.
+ * - `stall`, as the picture freezes mid-play and as it moves again ([StallWatch]): `state` is
+ *   `start` or `end`, with the elapsed time, the height of the variant playing and `ahead`,
+ *   the milliseconds of media loaded past the playhead. An `end` also says why it ended
+ *   (`by`) and how long it froze (`frozen`, in ms). These mirror the iOS player's
+ *   `player: stalled with Ns buffered ahead` console lines, so the two platforms' frozen
+ *   seconds can be read side by side.
  *
  * No line may carry a URI: the stream host and Wowza's session tokens are in it.
  */
@@ -95,6 +102,7 @@ internal object PlaybackMeter {
     fun attach(player: ExoPlayer, scope: CoroutineScope, inCar: StateFlow<Boolean>) {
         if (!enabled) return
         player.addAnalyticsListener(LoadLog { loadedLabel(player, inCar.value) })
+        player.addAnalyticsListener(StallLog(player))
         scope.launch {
             inCar.collect { log("car connected=$it at=${SystemClock.elapsedRealtime()}") }
         }
@@ -186,6 +194,119 @@ internal object PlaybackMeter {
 
         override fun onVideoDisabled(eventTime: AnalyticsListener.EventTime, decoderCounters: DecoderCounters) =
             log("decoder video=none at=${SystemClock.elapsedRealtime()}")
+    }
+}
+
+/**
+ * Logs a `stall` line as playback freezes mid-play, and another as it moves again.
+ *
+ * A stall is the player buffering with play-when-ready set after it has played. The wait as
+ * an item opens, after a seek, or after the service swaps the ladder for the audio rendition
+ * is not one: [StallWatch] counts none until the player plays again.
+ */
+@UnstableApi
+private class StallLog(private val player: ExoPlayer) : AnalyticsListener {
+    private val watch = StallWatch()
+
+    override fun onIsPlayingChanged(eventTime: AnalyticsListener.EventTime, isPlaying: Boolean) {
+        if (isPlaying) watch.playing()
+    }
+
+    override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
+        when (state) {
+            Player.STATE_BUFFERING -> if (player.playWhenReady) start(eventTime)
+            Player.STATE_READY -> end(eventTime, by = "playing", restart = false)
+            else -> end(eventTime, by = if (state == Player.STATE_ENDED) "ended" else "stopped", restart = true)
+        }
+    }
+
+    override fun onPlayWhenReadyChanged(
+        eventTime: AnalyticsListener.EventTime,
+        playWhenReady: Boolean,
+        reason: Int,
+    ) {
+        if (!playWhenReady) {
+            end(eventTime, by = "paused", restart = false)
+        } else if (player.playbackState == Player.STATE_BUFFERING) {
+            // Play pressed again while it still waits: frozen again, if it had played.
+            start(eventTime)
+        }
+    }
+
+    override fun onPositionDiscontinuity(
+        eventTime: AnalyticsListener.EventTime,
+        oldPosition: Player.PositionInfo,
+        newPosition: Player.PositionInfo,
+        reason: Int,
+    ) {
+        if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+            end(eventTime, by = "seek", restart = true)
+        }
+    }
+
+    override fun onMediaItemTransition(
+        eventTime: AnalyticsListener.EventTime,
+        mediaItem: MediaItem?,
+        reason: Int,
+    ) = end(eventTime, by = "item", restart = true)
+
+    private fun start(eventTime: AnalyticsListener.EventTime) {
+        val now = SystemClock.elapsedRealtime()
+        if (watch.buffering(now)) {
+            log("stall state=start at=$now height=${heightLabel(player.videoFormat)} ahead=${ahead(eventTime)}")
+        }
+    }
+
+    private fun end(eventTime: AnalyticsListener.EventTime, by: String, restart: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        val frozenMs = watch.ended(now, restart) ?: return
+        log(
+            "stall state=end at=$now height=${heightLabel(player.videoFormat)} ahead=${ahead(eventTime)}" +
+                " by=$by frozen=$frozenMs",
+        )
+    }
+
+    private fun ahead(eventTime: AnalyticsListener.EventTime): Long = eventTime.totalBufferedDurationMs
+
+    private fun log(line: String) {
+        Log.i(PlaybackMeter.TAG, line)
+    }
+}
+
+/**
+ * Tells a stall from the waits that aren't one, and times it. Not thread-safe: call it on the
+ * player's thread.
+ *
+ * The player has to have played before a wait counts, so the wait as an item opens is never
+ * a stall, and [ended] with `restart` makes the next wait an opening one again.
+ */
+internal class StallWatch {
+    private var hasPlayed = false
+    private var stalledSinceMs: Long? = null
+
+    /** The player is playing. */
+    fun playing() {
+        hasPlayed = true
+    }
+
+    /** The player waits for media with play-when-ready set. True if a stall starts at [nowMs]. */
+    fun buffering(nowMs: Long): Boolean {
+        if (!hasPlayed || stalledSinceMs != null) return false
+        stalledSinceMs = nowMs
+        return true
+    }
+
+    /**
+     * The player stopped waiting at [nowMs]: it plays again, was paused, or moved on. With
+     * [restart] (a seek, another item, stopped or ended), what plays next starts over, so its
+     * first wait is not a stall. Returns how long the stall that ended lasted, or null if none
+     * was under way.
+     */
+    fun ended(nowMs: Long, restart: Boolean): Long? {
+        if (restart) hasPlayed = false
+        val since = stalledSinceMs ?: return null
+        stalledSinceMs = null
+        return (nowMs - since).coerceAtLeast(0)
     }
 }
 

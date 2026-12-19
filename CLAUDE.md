@@ -248,7 +248,9 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   in a burst as it starts, and on a low-RAM phone, or a build from before #162, it
   goes on loading in bursts, so the same 1.1 Mbps stream can read 0 or 6000 kbps. The
   script leaves the opening burst out, and measures from one refill to another where
-  there are refills. The meter's lines must never carry a URI.
+  there are refills. The meter also logs each stall (`stall` lines: the wait for media
+  after the item has played, not the one as it opens or after a seek), and the script
+  prints each run's stalls and frozen seconds. The meter's lines must never carry a URI.
 - Captions never run for car playback: `CarLibraryCallback` closes the caption
   stream when a car starts an item or the phone connects, and the Android player
   passes `active = false` to `rememberCaptionController` while its activity is
