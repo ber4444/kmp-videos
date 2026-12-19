@@ -3,6 +3,9 @@ package com.livingpresence.inner.circle.squared
 import android.app.Activity
 import android.graphics.Bitmap
 import android.util.Log
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.painter.Painter
 import com.livingpresence.inner.circle.squared.transcription.TranscriptionProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -78,7 +81,6 @@ import androidx.media3.ui.compose.state.rememberErrorState
 import androidx.xr.compose.platform.LocalSpatialCapabilities
 import com.livingpresence.mediakit.LadderResolver
 import com.livingpresence.mediakit.MediaKitConfig
-import com.livingpresence.mediakit.ProbedRendition
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import kotlin.math.roundToInt
@@ -165,24 +167,14 @@ internal actual fun PlatformPlayerScreen(
     // failure. Re-reading the master playlist picks up the current token.
     var reloadToken by remember(url) { mutableIntStateOf(0) }
 
-    // Also called by BackgroundAudioPolicy, which resolves again around each swap for
-    // fresh tokens. Cancellation is let through so a swap that is called off mid-probe
-    // doesn't go on to play the fallback URL.
-    val resolveItem: suspend () -> LadderMediaSourceBuilder.ItemResult =
-        remember(url, mediaSourceBuilder, ladderResolver) {
-            {
-                eventNumber
-                    ?.let { event ->
-                        runCatchingNonCancellation {
-                            mediaSourceBuilder.resolveForEvent(event, ladderResolver, fallbackUrl = url)
-                        }.getOrNull()
-                    }
-                    ?: LadderMediaSourceBuilder.ItemResult(url, renditions = null)
-            }
-        }
-
     LaunchedEffect(url, reloadToken) {
-        itemResult = resolveItem()
+        itemResult = eventNumber
+            ?.let { event ->
+                runCatchingNonCancellation {
+                    mediaSourceBuilder.resolveForEvent(event, ladderResolver, fallbackUrl = url)
+                }.getOrNull()
+            }
+            ?: LadderMediaSourceBuilder.ItemResult(url, renditions = null)
     }
 
     val resolvedItem = itemResult
@@ -193,13 +185,11 @@ internal actual fun PlatformPlayerScreen(
 
     ExoPlayerScreen(
         player = controller,
-        renditions = resolvedItem.renditions,
-        resolvedMediaItemUri = resolvedItem.mediaItemUri,
+        resolvedItem = resolvedItem,
         url = url,
         eventNumber = eventNumber,
         reloadToken = reloadToken,
         onReload = { reloadToken += 1 },
-        resolveLadder = resolveItem,
         captionsAvailable = captionsAvailable,
         onClose = onClose,
     )
@@ -208,18 +198,18 @@ internal actual fun PlatformPlayerScreen(
 @Composable
 private fun ExoPlayerScreen(
     player: Player,
-    renditions: List<ProbedRendition>?,
-    resolvedMediaItemUri: String,
+    resolvedItem: LadderMediaSourceBuilder.ItemResult,
     url: String,
     eventNumber: Int?,
     reloadToken: Int,
     onReload: () -> Unit,
-    resolveLadder: suspend () -> LadderMediaSourceBuilder.ItemResult,
     captionsAvailable: Boolean,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val renditions = resolvedItem.renditions
+    val resolvedMediaItemUri = resolvedItem.mediaItemUri
 
     /**
      * Leaving the player *on purpose* ends playback; merely backgrounding the app
@@ -242,6 +232,7 @@ private fun ExoPlayerScreen(
                 player.stop()
                 player.clearMediaItems()
             }
+            PlayerScreenStream.close()
             onClose()
         }
     }
@@ -412,15 +403,7 @@ private fun ExoPlayerScreen(
     // While the activity is stopped (PiP still shows video, so it counts as seen), the
     // service plays the `_aac` chunklist instead of the ladder, and swaps back on return.
     // Connected to a car the screen counts as hidden, and the car's audio plays instead.
-    // Declared after the setMediaItem effect above, which therefore runs first.
-    BackgroundAudioPolicy(
-        player = player,
-        ladderUri = resolvedMediaItemUri,
-        renditions = renditions,
-        sourceUrl = url,
-        reloadToken = reloadToken,
-        resolveLadder = resolveLadder,
-    )
+    BackgroundAudioPolicy(result = resolvedItem, sourceUrl = url, reloadToken = reloadToken)
 
     val playbackError = rememberErrorState(player).error
 
@@ -492,12 +475,6 @@ private fun ExoPlayerScreen(
                                     .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, false)
                                     .build()
                             },
-                            onDisableVideo = {
-                                player.trackSelectionParameters = player.trackSelectionParameters
-                                    .buildUpon()
-                                    .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, true)
-                                    .build()
-                            }
                         )
                     },
                 )
@@ -957,3 +934,18 @@ private fun nextPortraitResizeMode(mode: ResizeMode): ResizeMode = when (mode) {
 
 
 internal actual val showsAppLinks: Boolean = false
+
+/** The badges' artwork sizes: Apple's SVG viewport and Google's PNG in pixels. */
+private val AppStoreBadgeSize = Size(119.66407f, 40f)
+private val GooglePlayBadgeSize = Size(811f, 241f)
+
+@Composable
+internal actual fun appStoreBadgePainter(): Painter = remember { BlankPainter(AppStoreBadgeSize) }
+
+@Composable
+internal actual fun googlePlayBadgePainter(): Painter = remember { BlankPainter(GooglePlayBadgeSize) }
+
+/** Draws nothing at [intrinsicSize]: a stand-in for a badge Android never shows. */
+private class BlankPainter(override val intrinsicSize: Size) : Painter() {
+    override fun DrawScope.onDraw() = Unit
+}

@@ -1,15 +1,13 @@
 package com.livingpresence.inner.circle.squared
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import com.livingpresence.mediakit.ProbedRendition
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
@@ -17,17 +15,21 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 
 /**
  * Backgrounding policy: while the player screen can't be seen, the service player
  * downloads only the audio.
  *
+ * This only publishes the screen's item, and whether it can be seen, to
+ * [PlayerScreenStream]. [PlaybackService] does the swapping ([followPlayerScreen]), because
+ * Android may destroy the stopped activity, and this composition with it, before the grace
+ * period is over.
+ *
  * Disabling the video track doesn't get there. ExoPlayer drops the audio-only variants
  * from a multivariant playlist that also lists video variants ("likely to be audio
- * only", in `HlsMediaPeriod`). With video disabled it keeps loading the first variant,
- * which in the synthesized ladder is 720p, just for the audio muxed into it: about
- * 1 Mbps downloaded and never decoded. So while the screen is hidden this swaps the item
+ * only", in `HlsMediaPeriod`). With video disabled mid-play it goes on adapting between
+ * the video variants, just for the audio muxed into them: on a good network that is 720p,
+ * about 1 Mbps downloaded and never decoded. So while the screen is hidden this swaps the item
  * to the `_aac` rendition's chunklist, played as its own media playlist (~51 kbps, as
  * [carPlaybackUri] does for the car), and swaps back to the ladder when it is seen again.
  *
@@ -56,29 +58,28 @@ import kotlinx.coroutines.flow.map
  */
 @Composable
 internal fun BackgroundAudioPolicy(
-    player: Player,
-    ladderUri: String,
-    renditions: List<ProbedRendition>?,
+    result: LadderMediaSourceBuilder.ItemResult,
     sourceUrl: String,
     reloadToken: Int,
-    resolveLadder: suspend () -> LadderMediaSourceBuilder.ItemResult,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val currentResolveLadder by rememberUpdatedState(resolveLadder)
-    // Keyed like the screen's own setMediaItem effect, which runs first: a reload sets a
-    // new item from scratch, and the swapper starts over from it.
-    LaunchedEffect(player, ladderUri, renditions, sourceUrl, reloadToken, lifecycle) {
-        BackgroundAudioSwapper(
-            player = player,
-            initial = LadderMediaSourceBuilder.ItemResult(ladderUri, renditions),
-            itemFor = { uri -> playbackMediaItem(uri = uri, sourceUrl = sourceUrl) },
-            resolveLadder = { currentResolveLadder() },
-        ).follow(
-            screenSeen(
-                started = lifecycle.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) },
-                inCar = CarProjection.connected,
-            ),
-        )
+    // Keyed like the screen's own setMediaItem effect: a reload sets a new item from scratch,
+    // and the swapper starts over from it.
+    DisposableEffect(result, sourceUrl, reloadToken, lifecycle) {
+        val stream = PlayerScreenStream.Stream(sourceUrl, result)
+        PlayerScreenStream.show(stream, seen = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> PlayerScreenStream.setSeen(stream, true)
+                Lifecycle.Event.ON_STOP -> PlayerScreenStream.setSeen(stream, false)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            PlayerScreenStream.setSeen(stream, false)
+        }
     }
 }
 

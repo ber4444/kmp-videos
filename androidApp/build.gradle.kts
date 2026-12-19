@@ -169,6 +169,11 @@ androidComponents {
         val discordClientId = transcriptionSecrets.getProperty("DISCORD_CLIENT_ID", "")
         variant.buildConfigFields?.put("DISCORD_CLIENT_ID", com.android.build.api.variant.BuildConfigField("String", "\"$discordClientId\"", "Discord OAuth2 client id"))
 
+        // Logs what playback downloads, to measure a release build: see PlaybackMeter and
+        // tools/meter.sh. A property rather than a build type, so that a measured build
+        // differs from the shipped one in nothing else. Store builds never set it.
+        val playbackMeter = providers.gradleProperty("playbackMeter").map(String::toBoolean).getOrElse(false)
+        variant.buildConfigFields?.put("PLAYBACK_METER", com.android.build.api.variant.BuildConfigField("boolean", "$playbackMeter", "Whether to log what playback downloads"))
 
         // No STREAM_HOST or EXTRA_VIDEOS_URL field. Keeping them out of
         // secrets.properties kept them out of this repository; it never kept them

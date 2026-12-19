@@ -34,7 +34,11 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,14 +77,17 @@ import platform.UIKit.UIImage
 import platform.UIKit.UIViewContentMode
 import platform.CoreGraphics.CGImageRef
 import kotlin.math.roundToLong
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 /**
  * iOS actuals (Phase 7): AVPlayer-backed playback with background audio and
  * Picture-in-Picture parity, plus the shared HTTP/password/download seams.
  *
- * HLS + ABR are native to AVPlayer (no equivalent of the Android ladder
- * synthesis is needed here). A finished download is played from its local
- * package instead; see [IOSDownloads].
+ * The server's own playlist advertises only the 720p rendition, so AVPlayer's
+ * ABR has nothing to switch between unless it is handed the synthesized ladder,
+ * as Android and web are; see [iosLadderPlaylist]. A finished download is played
+ * from its local package instead; see [IOSDownloads].
  *
  * AVPlayer is driven through [AVPlayerBridge] — a tiny Obj-C interop wrapper
  * (see `native/avplayer/cinterop/`). Against the Xcode 26.5 SDK, Kotlin/Native
@@ -107,12 +114,16 @@ internal actual fun PlatformPlayerScreen(
     // A downloaded stream plays from its package, so it works offline. Online it
     // trades the ladder for the downloaded rendition, the trade the viewer
     // made by downloading it.
+    val localFile = remember(url) { IOSDownloads.localFileFor(url) }
     val nsUrl = remember(url) {
-        IOSDownloads.localFileFor(url) ?: NSURL.URLWithString(url) ?: NSURL.URLWithString("")!!
+        localFile ?: NSURL.URLWithString(url) ?: NSURL.URLWithString("")!!
     }
+    // A numbered event streamed from the network plays the synthesized ladder,
+    // so its player starts empty until the ladder is resolved (see below).
+    val streamsLadder = remember(url) { localFile == null && parseEventNumber(url) != null }
     val bridge = remember(url) {
         configureBackgroundAudio()
-        AVPlayerBridge(uRL = nsUrl)
+        if (streamsLadder) AVPlayerBridge() else AVPlayerBridge(uRL = nsUrl)
     }
     val playerLayer = remember(bridge) { bridge.playerLayer!! }
     val videoZoom = remember(url) { VideoZoomState() }
@@ -139,6 +150,10 @@ internal actual fun PlatformPlayerScreen(
 
     var isReady by remember(url) { mutableStateOf(false) }
     var isPlaying by remember(url) { mutableStateOf(false) }
+    // Slow links: what to say over the picture, and when to play from the buffer.
+    val slowLink = remember(url) { SlowLinkMonitor() }
+    val clockStart = remember(url) { TimeSource.Monotonic.markNow() }
+    var slowLinkNotice by remember(url) { mutableStateOf(SlowLinkNotice.NONE) }
     var positionMs by remember(url) { mutableStateOf(0L) }
     var durationMs by remember(url) { mutableStateOf(0L) }
     var scrubFraction by remember(url) { mutableStateOf(0f) }
@@ -152,18 +167,33 @@ internal actual fun PlatformPlayerScreen(
     var renditions by remember(url) { mutableStateOf<List<com.livingpresence.mediakit.ProbedRendition>?>(null) }
 
         LaunchedEffect(url) {
-            val eventNumber = parseEventNumber(url)
-            if (eventNumber != null) {
-                // Resolve siblings against the host of the URL being played, not
-                // the configured default. An account restricted to a manifest is
-                // issued no host, so Default would build an unresolvable URL and
-                // silently find no ladder — and therefore no captions.
-                val config = com.livingpresence.mediakit.MediaKitConfig.forStreamUrl(url)
-                    ?: com.livingpresence.mediakit.MediaKitConfig.Default
-                val ladderResolver = com.livingpresence.mediakit.LadderResolver(createHttpClient(), config)
-                val ladder = try { ladderResolver.resolve(eventNumber) } catch (e: Exception) { null }
-                renditions = ladder?.renditions
+            val eventNumber = parseEventNumber(url) ?: return@LaunchedEffect
+            // Resolve siblings against the host of the URL being played, not
+            // the configured default. An account restricted to a manifest is
+            // issued no host, so Default would build an unresolvable URL and
+            // silently find no ladder — and therefore no captions.
+            val config = com.livingpresence.mediakit.MediaKitConfig.forStreamUrl(url)
+                ?: com.livingpresence.mediakit.MediaKitConfig.Default
+            val ladderResolver = com.livingpresence.mediakit.LadderResolver(createHttpClient(), config)
+            val ladder = async {
+                try {
+                    ladderResolver.resolve(eventNumber)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
             }
+            if (streamsLadder) {
+                // Playback waits for the ladder, but not for long: a slow probe
+                // starts the plain 720p stream instead, and the ladder still
+                // arrives below for captions.
+                val playlist = withTimeoutOrNull(LADDER_WAIT) { ladder.await() }
+                    ?.let { iosLadderPlaylist(it.renditions) }
+                if (playlist != null) bridge.loadMultivariantPlaylist(playlist) else bridge.loadURL(nsUrl)
+                bridge.play()
+            }
+            renditions = ladder.await()?.renditions
         }
     
         // Live captions read the audio-only `_aac` rendition over HTTP instead of
@@ -180,6 +210,35 @@ internal actual fun PlatformPlayerScreen(
         LaunchedEffect(captionController.enabled, audioChunklistUrl) {
             if (!captionController.enabled || audioChunklistUrl == null) return@LaunchedEffect
             CaptionSegmentFeeder(captionHttp).stream(audioChunklistUrl) { positionMs / 1000.0 }
+        }
+
+        // Slow-link checks run on their own wall-clock timer, not in the time
+        // observer below: AVPlayer calls that observer as playback time advances,
+        // so it goes quiet for exactly as long as a stall lasts.
+        LaunchedEffect(bridge) {
+            while (true) {
+                val sample = PlayerSample(
+                    nowMs = clockStart.elapsedNow().inWholeMilliseconds,
+                    wantsToPlay = bridge.rate() > 0f,
+                    isPlaying = bridge.isPlaybackActive(),
+                    isStalled = bridge.isStalled(),
+                    videoFrameRate = bridge.videoFrameRate(),
+                    indicatedBitrate = bridge.indicatedBitRate(),
+                    bufferedAheadSeconds = bridge.secondsBufferedAhead(),
+                )
+                if (slowLink.update(sample, renditions)) {
+                    println(
+                        "player: stalled with ${sample.bufferedAheadSeconds}s buffered ahead " +
+                            "on ${sample.indicatedBitrate.toLong()} bps; playing from the buffer",
+                    )
+                    bridge.playImmediately()
+                }
+                if (slowLink.notice != slowLinkNotice) {
+                    println("player: slow link notice ${slowLinkNotice.name} -> ${slowLink.notice.name}")
+                    slowLinkNotice = slowLink.notice
+                }
+                delay(SLOW_LINK_POLL)
+            }
         }
 
         DisposableEffect(url) {
@@ -339,8 +398,7 @@ internal actual fun PlatformPlayerScreen(
                                         QualityMenu(
                                             renditions = renditions,
                                             onSetAuto = {},
-                                            onPinToRendition = {},
-                                            onDisableVideo = {}
+                                            onPinToRendition = {}
                                         )
                                     },
                                     // No PiP button. iOS enters Picture in Picture by
@@ -395,6 +453,13 @@ internal actual fun PlatformPlayerScreen(
                     )
                 }
             }
+
+            // Above the tap area, which would otherwise hide it from VoiceOver. It
+            // takes no touches itself, and makes way for the scrub preview.
+            SlowConnectionNotice(
+                notice = if (isScrubbing) SlowLinkNotice.NONE else slowLinkNotice,
+                modifier = Modifier.align(Alignment.Center),
+            )
     }
 }
 
@@ -505,3 +570,6 @@ internal actual fun LiveEventThumbnail(
 }
 
 internal actual val showsAppLinks: Boolean = false
+
+/** How often the player screen checks for a slow link; see [SlowLinkMonitor]. */
+private val SLOW_LINK_POLL = 250.milliseconds

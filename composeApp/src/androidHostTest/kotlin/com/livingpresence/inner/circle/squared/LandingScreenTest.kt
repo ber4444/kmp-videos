@@ -4,7 +4,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
@@ -117,12 +119,17 @@ class LandingScreenTest {
             }
         }
 
-        onNodeWithText("Google Play").performClick()
-        onNodeWithText("TestFlight").performClick()
+        // The stores' official badges, named by their own wording, App Store first.
+        onNodeWithContentDescription("Download on the App Store")
+            .assertHeightIsEqualTo(StoreBadgeHeight)
+            .performClick()
+        onNodeWithContentDescription("Get it on Google Play")
+            .assertHeightIsEqualTo(StoreBadgeHeight)
+            .performClick()
         onNodeWithText("Privacy policy").performClick()
         runOnIdle {
             assertEquals(
-                listOf(AppLinks.GOOGLE_PLAY, AppLinks.TESTFLIGHT, AppLinks.PRIVACY_POLICY),
+                listOf(AppLinks.APP_STORE, AppLinks.GOOGLE_PLAY, AppLinks.PRIVACY_POLICY),
                 opened,
             )
         }

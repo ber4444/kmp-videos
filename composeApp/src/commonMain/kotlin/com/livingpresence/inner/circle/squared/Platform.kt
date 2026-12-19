@@ -1,6 +1,7 @@
 package com.livingpresence.inner.circle.squared
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import com.livingpresence.mediakit.MediaKitConfig
@@ -118,8 +119,24 @@ internal expect fun loginBackgroundModifier(): Modifier
 internal expect val onScreenLifecycleState: Lifecycle.State
 
 /**
- * Whether the landing page shows [AppLinksRow] (Google Play, TestFlight and the
- * privacy policy). True on the web only: an installed store build is already
+ * Whether the landing page shows [AppLinksRow] (the App Store and Google Play
+ * badges and the privacy policy). True on the web only: an installed store build is already
  * where the store links lead, and its store listing carries the policy link.
  */
 internal expect val showsAppLinks: Boolean
+
+/**
+ * The stores' official badges for [AppLinksRow], from `composeResources/drawable`:
+ * `app_store_badge.xml` is Apple's "Download on the App Store" SVG converted path
+ * for path, and `google_play_badge.png` is Google's "Get it on Google Play" PNG
+ * with only its transparent margin trimmed. iOS and wasm paint those shared
+ * copies. Android can't load Compose resources (see [loginBackgroundModifier]) and
+ * never shows the row ([showsAppLinks] is false there), so its actuals are blank
+ * painters of each badge's size, which keep the row's layout and clicks testable.
+ */
+@Composable
+internal expect fun appStoreBadgePainter(): Painter
+
+/** See [appStoreBadgePainter]. */
+@Composable
+internal expect fun googlePlayBadgePainter(): Painter

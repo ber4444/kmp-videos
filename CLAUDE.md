@@ -65,11 +65,12 @@ minor part (`tools/release/app_version.py`), passes it as `-PappVersionName` /
 the upload. The "Store releases on GitHub Actions" section of `docs/building.md`
 explains the tags and lists the secrets and variables the workflows need.
 
-The Robolectric suites live in `composeApp/src/androidHostTest`. `build.yml` runs on
-Linux, so iOS tasks are disabled there and it compiles no Kotlin/Native; only
-`ios-testflight.yml` (macOS) does, on release runs and on pull requests that change
-that workflow. If you touch `iosMain`, Swift, or the cinterop, build the iOS framework
-locally.
+The Robolectric suites live in `composeApp/src/androidHostTest`. Most CI jobs run
+on Linux, where the iOS targets are disabled. The `ios` job runs on macOS: it links
+the simulator framework, AVPlayerBridge included, and runs
+`:composeApp:iosSimulatorArm64Test`. It doesn't touch Swift or `iosApp/`, so if you
+change those, build the app locally. Only `ios-testflight.yml` builds the app itself,
+on release runs and on pull requests that change that workflow.
 
 Toolchain: **JDK 21 everywhere, one version.** The Gradle daemon
 (`gradle/gradle-daemon-jvm.properties`), compilation (`jvmToolchain`, `jvmTarget` and
@@ -91,8 +92,9 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - **`:composeApp`: default to `internal`.** Anything public is exported into the
   `ComposeApp.framework` Objective-C header and becomes API `:androidApp` can
   reach. The only public declarations are host entry points:
-  - for `:androidApp`: `HostBridge`, `PipController`, `DiscordConfig.clientId`,
-    `DiscordAuthBroker.deliver`/`isAuthRedirect`, `TranscriptionSecrets.sonioxTokenEndpoint`
+  - for `:androidApp`: `HostBridge` (including `enablePlaybackMeter`), `PipController`,
+    `DiscordConfig.clientId`, `DiscordAuthBroker.deliver`/`isAuthRedirect`,
+    `TranscriptionSecrets.sonioxTokenEndpoint`
   - for Swift: `mainViewController()` and `handleDeepLink()`
   - for wasm: `main()`
 
@@ -196,10 +198,14 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   while `DiscordIdentity` holds an admitted token, the concerts' otherwise.
   Android Auto keeps the lists it loaded for the whole connection, so
   `notifyChanges` tells subscribed browsers to reload a tab whenever the feed,
-  the download index or the sign-in changes. Without it, signing in on the phone
-  or finishing a download doesn't reach the car until it reconnects. Test it
-  with the Desktop Head Unit and Android Auto's "Unknown sources" developer
-  setting; a Play build also needs the Android Auto form factor opted in.
+  the download index or the sign-in changes, or the network returns after an
+  empty feed (`networkReturns`). Without it, signing in on the phone or finishing
+  a download doesn't reach the car until it reconnects. A hardware play key
+  arrives as the app's own controller, so check `carConnected()` too, not only
+  `isOwnApp`; a play/pause key with nothing loaded skips `onPlaybackResumption` in
+  Media3 1.11.1, hence `onMediaButtonEvent`. Test it with the Desktop Head Unit
+  and Android Auto's "Unknown sources" developer setting; a Play build also needs
+  the Android Auto form factor opted in.
 - **Connected to Android Auto, everything plays audio only.** `CarProjection`
   follows Android Auto's projection state through `CarConnection`, the only
   thing `androidx.car.app:app` is used for (the app declares no
@@ -213,13 +219,28 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   only once the car is gone and the screen is seen, and it turns off auto-PiP.
 - **Disabling the video track does not reach the audio-only tier.** ExoPlayer
   drops audio-only variants from a multivariant playlist that also lists video
-  ones (`HlsMediaPeriod`), and with video disabled it keeps loading the first
-  variant (720p in the synthesized ladder) for its muxed audio. To download only
-  audio, play the `_aac` rendition's chunklist as its own playlist. The car does
-  (`carPlaybackUri()`), and `BackgroundAudioPolicy` swaps the phone's item to it
-  while the player activity is stopped (PiP counts as visible), then back to a
-  freshly resolved ladder on return. Track disabling is left only as the fallback
-  for items with no ladder, such as downloads.
+  ones (`HlsMediaPeriod`), and with video disabled it goes on loading one of those
+  for its muxed audio: the first (720p in the synthesized ladder) if video was off
+  from the start, or whichever adaptation picks if it was turned off mid-play. To
+  download only audio, play the `_aac` rendition's chunklist as its own playlist.
+  The car does (`carPlaybackUri()`), and the phone's item is swapped to it while the
+  player activity is stopped (PiP counts as visible), then back to a freshly resolved
+  ladder on return. Track disabling is left only as the fallback for items with no
+  ladder, such as downloads.
+- **The service owns that swap, not the player screen.** The screen only publishes its
+  item and whether it can be seen (`BackgroundAudioPolicy` → `PlayerScreenStream`);
+  `PlaybackService` follows that (`followPlayerScreen`). Android may destroy a stopped
+  activity inside the 5 s grace period, and a swap run from its composition went with
+  it, leaving the ladder downloading video for nobody. A disposed screen counts as
+  hidden, and closing the player clears the holder.
+- **Measure downloads with the meter, not with `rate` samples read by hand.**
+  `-PplaybackMeter=true` makes a release build log what playback downloads
+  (`PlaybackMeter`), and `tools/meter.sh` turns that into a rate per state. Without
+  the property R8 removes the meter. One sample misleads: the player fills its buffer
+  in a burst as it starts, and on a low-RAM phone, or a build from before #162, it
+  goes on loading in bursts, so the same 1.1 Mbps stream can read 0 or 6000 kbps. The
+  script leaves the opening burst out, and measures from one refill to another where
+  there are refills. The meter's lines must never carry a URI.
 - Captions never run for car playback: `CarLibraryCallback` closes the caption
   stream when a car starts an item or the phone connects, and the Android player
   passes `active = false` to `rememberCaptionController` while its activity is
@@ -234,17 +255,27 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   session. Spatial offsets are y-up: a gap *below* a panel is a negative `y`.
   A `Subspace` holds its content to the recommended content box, so panels side
   by side must fit it together, or the last one is squeezed.
+  Open panels and Orbiters with `ReleasingSpatialPanel` and `ReleasingOrbiter`,
+  never the library's own `SpatialPanel` and `Orbiter`: an Orbiter inside a panel
+  otherwise keeps both windows, and their running content, alive after they close
+  (see `SpatialContentHost`).
   Check XR changes in the Android XR emulator (setup in `docs/android-xr.md`);
   CI only compiles them.
 - Captions run on Soniox only. Deepgram code still compiles, but nothing renders
   `CaptionProviderButton`. Re-enabling it would also mean updating
   `docs/privacy/`, which names Soniox alone.
 - Changing what the app sends where (audio, tokens, identifiers) means updating
-  the privacy policy in `docs/privacy/index.html`, the page Google Play links to.
+  the privacy policy in `docs/privacy/index.html`, the page Google Play and the
+  App Store link to.
 - **The web landing page links the stores and the privacy policy.** `AppLinks.kt`
-  holds the Google Play, TestFlight and privacy policy URLs; `showsAppLinks` is
+  holds the App Store, Google Play and privacy policy URLs; `showsAppLinks` is
   true only on wasm, since store builds are already installed from those stores.
-  If one of those URLs changes, change it in the README too.
+  The store links are the stores' official badges (`composeResources/drawable/
+  app_store_badge.xml` and `google_play_badge.png`), drawn unmodified at 40 dp
+  with a quarter-height clear space, App Store first; don't recolour, crop or
+  redraw them. Android loads no Compose resources, so its badge painters are
+  blank stand-ins for the host tests. If one of those URLs changes, change it in
+  the README too.
 - Gradle comments in this repo explain *why* a setting exists, usually with the
   failure it prevents. Read them before changing a setting, and write new ones
   the same way.
