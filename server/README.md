@@ -245,6 +245,21 @@ URLs inside a playlist are rewritten to point here. Only `Cache-Control`,
 `Content-Range` and `Accept-Ranges` are passed back from the source. Responses
 carry `Access-Control-Allow-Origin: *` for the web build.
 
+**File names are signed.** Wowza puts a new random number into the names of every
+playlist it gives out (`chunklist_w1260924903_DVR.m3u8`) and never checks it, so a
+made-up name gets the same video. The relay replaces the number with a signed code
+and answers `404` to any other name. `RelayLinks` has the details. Three things
+follow from it:
+
+- The check is not access control. Concerts are public, so anyone can ask for a
+  playlist and get signed names.
+- Signed names never expire, so a concert can stay open, or be loaded again, for
+  any length of time, through restarts and deploys. The signing key is made from
+  `SONIOX_API_KEY`. Changing that key ends the names that open players hold, and
+  those viewers have to open their concert again.
+- It covers the relay only. The apps play members' videos straight from
+  `STREAM_HOST`, so this service never sees those requests.
+
 ```bash
 fly secrets set CONCERTS_MANIFEST_URL=https://gist.githubusercontent.com/…/raw/concerts.txt \
     --app apollo-videos-tokens
@@ -261,4 +276,6 @@ machine stays up instead of auto-stopping.
 Properties covered by `ConcertRelayTest`: the list never contains the source
 address, listed playlists, segments and sibling renditions are served, absolute
 playlist URLs are rewritten, range requests pass through, only listed concerts
-are served, an unset list is a `503`, and a failed refresh keeps the last list.
+are served, names this service didn't hand out are refused, names from before a
+restart still work, an unset list is a `503`, and a failed refresh keeps the last
+list. `RelayLinksTest` covers the signing.

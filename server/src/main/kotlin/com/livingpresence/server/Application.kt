@@ -64,7 +64,10 @@ fun Application.module(
     concerts: ConcertCatalog = ConcertCatalog(httpClient, config.concertsManifestUrl),
 ) {
     val tokens = SonioxTokenService(httpClient, config)
-    val concertRelay = ConcertRelay(httpClient, concerts)
+    // Made from the key this service can't boot without, so both machines sign alike
+    // and there is no second secret to set. A new Soniox key ends the links that
+    // open players hold: opening the concert again gets new ones.
+    val concertRelay = ConcertRelay(httpClient, concerts, linkSecret = config.sonioxApiKey)
     val logger = log
 
     install(ContentNegotiation) { json() }
