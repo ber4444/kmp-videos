@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
@@ -36,7 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.Alignment
@@ -145,7 +146,7 @@ internal actual fun PlatformPlayerScreen(
         }
     }
 
-    var isReady by remember(url) { mutableStateOf(false) }
+    var isWaiting by remember(url) { mutableStateOf(true) }
     var isPlaying by remember(url) { mutableStateOf(false) }
     var isSoundOnly by remember(url) { mutableStateOf(false) }
     var positionMs by remember(url) { mutableStateOf(0L) }
@@ -232,7 +233,6 @@ internal actual fun PlatformPlayerScreen(
                 val durSeconds = CMTimeGetSeconds(bridge.duration())
                 if (!durSeconds.isNaN() && durSeconds > 0.0) {
                     durationMs = (durSeconds * 1000.0).roundToLong()
-                    isReady = true
                 }
             }
     
@@ -242,6 +242,17 @@ internal actual fun PlatformPlayerScreen(
             }
         }
     
+    // Polled, because the observer above follows the playback clock, which stands
+    // still for as long as playback is frozen. That includes the play/pause button:
+    // without this, pausing during a freeze left it on "Pause", with no way to resume.
+    LaunchedEffect(url) {
+        while (true) {
+            isWaiting = bridge.isWaitingToPlay()
+            isPlaying = bridge.rate() > 0f
+            delay(250.milliseconds)
+        }
+    }
+
     // Keep the slider thumb tracking playback while not being dragged — shared with
     // Android/web via [playbackTrackingFraction]. AVPlayer's live HLS window grows
     // (duration keeps increasing), so a fraction set once would drift from the true
@@ -294,13 +305,6 @@ internal actual fun PlatformPlayerScreen(
                     properties = UIKitInteropProperties(interactionMode = null),
                     onRelease = { bridge.replaceCurrentItemWithItem(null) },
                 )
-    
-                if (!isReady) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.align(Alignment.Center),
-                        color = Color.White,
-                    )
-                }
             }
     
             // Match Android: tapping the video only shows or hides controls.
@@ -426,10 +430,15 @@ internal actual fun PlatformPlayerScreen(
                 }
             }
 
-            // Above the tap area, which would otherwise hide it from VoiceOver. It
-            // takes no touches itself, and makes way for the scrub preview.
+            // Above the tap area, which would otherwise hide them from VoiceOver. They
+            // take no touches themselves, and make way for the scrub preview. Only one
+            // shows at a time: while playback waits there is no sound either.
             SoundOnlyNotice(
-                visible = isSoundOnly && !isScrubbing,
+                visible = isSoundOnly && !isWaiting && !isScrubbing,
+                modifier = Modifier.align(Alignment.Center),
+            )
+            BufferingSpinner(
+                visible = isWaiting && !isScrubbing,
                 modifier = Modifier.align(Alignment.Center),
             )
     }

@@ -69,9 +69,15 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 - (void)loadMultivariantPlaylist:(NSString *)playlist;
 
 // Transport
+// AVPlayer gives up on an item after long enough without a connection, and neither
+// its own play nor a seek gets that item going again. Play then loads the stream
+// afresh and carries on from the same position.
 - (void)play;
 - (void)pause;
 - (float)rate;
+// YES while the player should be playing but has no data to play, so it is frozen.
+// The rate can't tell: it keeps the requested speed through a stall.
+- (BOOL)isWaitingToPlay;
 - (void)setMuted:(BOOL)muted;
 
 // Time / seeking (CMTime values)
