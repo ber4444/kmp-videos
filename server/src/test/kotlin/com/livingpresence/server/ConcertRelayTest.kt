@@ -211,6 +211,45 @@ class ConcertRelayTest {
         assertEquals(1, catalog.concerts()?.size)
     }
 
+    @Test
+    fun aConcertWhoseRecordingIsGoneIsLeftOutOfTheList() = runTest {
+        val catalog = ConcertCatalog(withSource(HttpStatusCode.NotFound), CONCERTS_URL)
+
+        assertEquals(listOf("Kept"), catalog.concerts()?.map { it.title })
+    }
+
+    @Test
+    fun aConcertIsKeptWhenItsSourceFailsAnyOtherWay() = runTest {
+        listOf(HttpStatusCode.BadGateway, HttpStatusCode.ServiceUnavailable, HttpStatusCode.Forbidden).forEach { status ->
+            val catalog = ConcertCatalog(withSource(status), CONCERTS_URL)
+
+            assertEquals(listOf("Gone", "Kept"), catalog.concerts()?.map { it.title }, status.toString())
+        }
+        val unreachable = HttpClient(
+            MockEngine { request ->
+                if (request.url.host == "lists.example") {
+                    respond("$SOURCE/vod/gone/playlist.m3u8 Gone")
+                } else {
+                    throw java.io.IOException("connection refused")
+                }
+            },
+        )
+        assertEquals(listOf("Gone"), ConcertCatalog(unreachable, CONCERTS_URL).concerts()?.map { it.title })
+    }
+
+    /** Lists two concerts; the first one's playlist answers [goneStatus], the second's plays. */
+    private fun withSource(goneStatus: HttpStatusCode) = HttpClient(
+        MockEngine { request ->
+            when {
+                request.url.host == "lists.example" -> respond(
+                    "$SOURCE/vod/gone/playlist.m3u8 Gone\n$SOURCE/vod/kept/playlist.m3u8 Kept\n",
+                )
+                request.url.encodedPath == "/vod/gone/playlist.m3u8" -> respond("", goneStatus)
+                else -> respond(playlist("part0.ts"))
+            }
+        },
+    )
+
     private fun relayApp(block: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
         application {
             module(testConfig(), httpClient = source, concerts = ConcertCatalog(source, CONCERTS_URL))

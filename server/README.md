@@ -234,7 +234,11 @@ unauthenticated by design.
 
 `/v1/concerts/manifest.txt` reads the list at `CONCERTS_MANIFEST_URL` (cached for
 five minutes; a failed refresh keeps the last good list) and answers in the same
-plain-text format the app's `ExtraVideoCatalog` parses. Every URL in the answer
+plain-text format the app's `ExtraVideoCatalog` parses. On each refresh it asks the
+source for every listed playlist and leaves out a concert whose playlist answers
+`404`, because its recording is gone. Any other failure, or no answer within five
+seconds, keeps the concert, so a short stream server outage doesn't empty the list.
+The line can stay in the list file; remove it there when convenient. Every URL in the answer
 points at `/v1/concerts/relay/…` on this service, built from the scheme and host
 the caller used.
 
@@ -277,5 +281,6 @@ Properties covered by `ConcertRelayTest`: the list never contains the source
 address, listed playlists, segments and sibling renditions are served, absolute
 playlist URLs are rewritten, range requests pass through, only listed concerts
 are served, names this service didn't hand out are refused, names from before a
-restart still work, an unset list is a `503`, and a failed refresh keeps the last
-list. `RelayLinksTest` covers the signing.
+restart still work, an unset list is a `503`, a failed refresh keeps the last
+list, and a concert whose recording is gone (`404`) is left out of the list while
+any other source failure keeps it. `RelayLinksTest` covers the signing.
