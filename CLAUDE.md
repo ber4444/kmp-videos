@@ -63,9 +63,11 @@ build number from the store at build time, so don't bump `versionCode` or
 `MARKETING_VERSION`. The "Codemagic" section of `docs/building.md` lists the
 dashboard-side pieces (variable groups, keystore reference, ASC integration).
 
-The Robolectric suites live in `composeApp/src/androidHostTest`. CI runs on Linux,
-so iOS tasks are disabled there and nothing in CI compiles Kotlin/Native. If you
-touch `iosMain`, Swift, or the cinterop, build the iOS framework locally.
+The Robolectric suites live in `composeApp/src/androidHostTest`. Most CI jobs run
+on Linux, where the iOS targets are disabled. The `ios` job runs on macOS: it links
+the simulator framework, AVPlayerBridge included, and runs
+`:composeApp:iosSimulatorArm64Test`. It doesn't touch Swift or `iosApp/`, so if you
+change those, build the app locally.
 
 Toolchain: **JDK 21 everywhere, one version.** The Gradle daemon
 (`gradle/gradle-daemon-jvm.properties`), compilation (`jvmToolchain`, `jvmTarget` and
