@@ -370,8 +370,7 @@ internal actual fun PlatformPlayerScreen(
                                         QualityMenu(
                                             renditions = renditions,
                                             onSetAuto = {},
-                                            onPinToRendition = {},
-                                            onDisableVideo = {}
+                                            onPinToRendition = {}
                                         )
                                     },
                                     // No PiP button. iOS enters Picture in Picture by

@@ -495,12 +495,6 @@ private fun ExoPlayerScreen(
                                     .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, false)
                                     .build()
                             },
-                            onDisableVideo = {
-                                player.trackSelectionParameters = player.trackSelectionParameters
-                                    .buildUpon()
-                                    .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, true)
-                                    .build()
-                            }
                         )
                     },
                 )
