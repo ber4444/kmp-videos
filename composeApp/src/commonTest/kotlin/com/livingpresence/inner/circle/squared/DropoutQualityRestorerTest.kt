@@ -9,33 +9,19 @@ class DropoutQualityRestorerTest {
     private val p720 = 1_059_712.0
     private val p360 = 600_000.0
     private val p160 = 288_000.0
-    private val audio = 51_000.0
 
     /** The player at [nowMs] on [tier], and the restorer's answer. */
     private class Driver(private val restorer: DropoutQualityRestorer) {
         var bytes = 0.0
-        var transferSeconds = 0.0
         var nowMs = 0L
         var reloads = 0
 
-        /**
-         * Plays for [ms] at 4 Hz, downloading [bps] by the clock (0 for a cut link) over
-         * a link that transfers at [linkBps] while a request runs.
-         */
-        fun play(
-            ms: Long,
-            tier: Double,
-            bps: Double,
-            stalled: Boolean = false,
-            bufferAhead: Double = 10.0,
-            linkBps: Double = bps,
-        ) {
+        /** Plays for [ms] at 4 Hz, downloading at [bps] (0 for a cut link). */
+        fun play(ms: Long, tier: Double, bps: Double, stalled: Boolean = false, bufferAhead: Double = 10.0) {
             val end = nowMs + ms
             while (nowMs < end) {
                 nowMs += 250
-                val loaded = bps / 8.0 / 4.0
-                bytes += loaded
-                if (linkBps > 0) transferSeconds += loaded * 8.0 / linkBps
+                bytes += bps / 8.0 / 4.0
                 val sample = PlayerSample(
                     nowMs = nowMs,
                     wantsToPlay = true,
@@ -45,10 +31,9 @@ class DropoutQualityRestorerTest {
                     indicatedBitrate = tier,
                     bufferedAheadSeconds = bufferAhead,
                 )
-                if (restorer.update(sample, bytes, transferSeconds)) {
+                if (restorer.update(sample, bytes)) {
                     reloads += 1
                     bytes = 0.0
-                    transferSeconds = 0.0
                 }
             }
         }
@@ -111,20 +96,6 @@ class DropoutQualityRestorerTest {
     }
 
     @Test
-    fun theAudioTierQualifiesByTransferRateNotByTheClock() {
-        val driver = Driver(DropoutQualityRestorer())
-        driver.play(10_000, p720, bps = 8_000_000.0)
-        driver.play(5_000, p720, bps = 0.0)
-        driver.play(1_000, p360, bps = 8_000_000.0)
-        driver.play(5_000, p360, bps = 0.0)
-        driver.play(1_000, p160, bps = 8_000_000.0)
-        driver.play(5_000, p160, bps = 0.0)
-        // Small audio segments one at a time: 0.65 Mbps by the clock on an 8 Mbps link.
-        driver.play(20_000, audio, bps = 650_000.0, linkBps = 8_000_000.0)
-        assertEquals(1, driver.reloads)
-    }
-
-    @Test
     fun aLongBufferAheadIsNotThrownAway() {
         val driver = Driver(DropoutQualityRestorer())
         driver.play(10_000, p720, bps = 3_000_000.0)
@@ -153,15 +124,13 @@ class DropoutQualityRestorerTest {
             videoFrameRate = 30f, indicatedBitrate = tier, bufferedAheadSeconds = 10.0,
         )
         var bytes = 0.0
-        var seconds = 0.0
-        repeat(40) { now += 250; bytes += 90_000.0; seconds += 0.1; assertFalse(restorer.update(sample(true, p720), bytes, seconds)) }
-        repeat(40) { now += 250; assertFalse(restorer.update(sample(false, p720), bytes, seconds)) }
-        var reloaded = false
-        repeat(40) {
-            now += 250; bytes += 90_000.0; seconds += 0.1
-            reloaded = reloaded || restorer.update(sample(true, p360), bytes, seconds)
-        }
-        assertFalse(reloaded)
+        repeat(40) { now += 250; bytes += 90_000.0; assertFalse(restorer.update(sample(true, p720), bytes)) }
+        // Paused for 10 s, with downloads stopped.
+        repeat(40) { now += 250; assertFalse(restorer.update(sample(false, p720), bytes)) }
+        // The first sample after Play brings no bytes yet, and a step down follows.
+        var reloaded = restorer.update(sample(true, p720), bytes)
+        repeat(40) { now += 250; bytes += 90_000.0; reloaded = reloaded || restorer.update(sample(true, p360), bytes) }
+        assertFalse(reloaded, "a pause is not a dropout")
         assertTrue(bytes > 0)
     }
 }

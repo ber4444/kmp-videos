@@ -22,11 +22,12 @@ package com.livingpresence.inner.circle.squared
  *    moved to a lower tier. A step down with no dropout before it, as on a link that
  *    is simply slow, is AVPlayer's own call and is left alone.
  * 3. **A link that is fast again:** for [healthyForMs] playback has run without a
- *    stall, and the requests in that time downloaded at [throughputMargin] times the
- *    lost tier's rate. That is bytes over the time spent transferring them, not over
- *    the wall clock: on the audio-only tier AVPlayer fetches small segments one at a
- *    time and idles in between, and an 8 Mbps link measured about 0.65 Mbps by the
- *    clock, so after repeated cuts it never qualified and stayed on sound only.
+ *    stall, and data has come in at [throughputMargin] times the lost tier's rate.
+ *
+ * Not covered: repeated cuts that walk playback down to the audio-only tier (#201).
+ * There AVPlayer fetches small segments one at a time, each waiting a round trip, so
+ * an 8 Mbps link read about 0.65 Mbps in the Simulator, by the clock or by the access
+ * log's transfer time alike, and never qualified.
  *
  * It then answers true once, and not again for [reloadSpacingMs]. A reload costs a
  * short pause while the first segment loads, so it waits for a link that plainly
@@ -49,8 +50,8 @@ internal class DropoutQualityRestorer(
     private var lastBytes = -1.0
     private var lastProgressMs = 0L
 
-    /** At each recent sample: its time, and the bytes and transfer seconds so far. */
-    private val window = ArrayDeque<Triple<Long, Double, Double>>()
+    /** Bytes loaded so far, as seen at each recent sample: the throughput window. */
+    private val window = ArrayDeque<Pair<Long, Double>>()
 
     private var lastTier = 0.0
     private var starvedAtMs: Long? = null
@@ -62,14 +63,16 @@ internal class DropoutQualityRestorer(
     private var lastReloadMs: Long? = null
 
     /**
-     * Takes [sample], [bytesLoaded], the bytes the current item has downloaded so far,
-     * and [transferSeconds], the time its requests spent transferring them, and answers
-     * whether to load the stream afresh now. After a true answer the caller loads a new
-     * item, whose counts start again from zero.
+     * Takes [sample] and [bytesLoaded], the bytes the current item has downloaded so
+     * far, and answers whether to load the stream afresh now. After a true answer the
+     * caller loads a new item, whose byte count starts again from zero.
      */
-    fun update(sample: PlayerSample, bytesLoaded: Double, transferSeconds: Double): Boolean {
+    fun update(sample: PlayerSample, bytesLoaded: Double): Boolean {
         val now = sample.nowMs
-        trackProgress(now, bytesLoaded, transferSeconds)
+        trackProgress(now, bytesLoaded)
+        // Downloads may stop while paused. That is no dropout, and the first sample after
+        // Play mustn't count the pause as time without data.
+        if (!sample.wantsToPlay) lastProgressMs = now
 
         if (sample.wantsToPlay && now - lastProgressMs >= starvedAfterMs) {
             if (starvedAtMs == null) tierBeforeDropout = lastTier.takeIf { it > 0 }
@@ -114,7 +117,7 @@ internal class DropoutQualityRestorer(
         return true
     }
 
-    private fun trackProgress(now: Long, bytesLoaded: Double, transferSeconds: Double) {
+    private fun trackProgress(now: Long, bytesLoaded: Double) {
         if (lastBytes < 0 || bytesLoaded < lastBytes) {
             // The first sample, or a new item: nothing to measure against yet.
             window.clear()
@@ -123,22 +126,18 @@ internal class DropoutQualityRestorer(
             lastProgressMs = now
         }
         lastBytes = bytesLoaded
-        window.addLast(Triple(now, bytesLoaded, transferSeconds))
+        window.addLast(now to bytesLoaded)
         // Keep one sample at or before the window's start, so the span covers it.
         while (window.size > 2 && now - window[1].first >= healthyForMs) window.removeFirst()
     }
 
-    /**
-     * The rate the window's requests downloaded at, while transferring, or 0 while the
-     * window is shorter than [healthyForMs] or nothing was transferred in it.
-     */
+    /** Download rate over the window, or 0 while it is shorter than [healthyForMs]. */
     private fun throughputBitsPerSecond(): Double {
         val first = window.firstOrNull() ?: return 0.0
         val last = window.last()
-        if (last.first - first.first < healthyForMs) return 0.0
-        val seconds = last.third - first.third
-        if (seconds <= 0.0) return 0.0
-        return (last.second - first.second) * 8.0 / seconds
+        val spanMs = last.first - first.first
+        if (spanMs < healthyForMs) return 0.0
+        return (last.second - first.second) * 8.0 * 1000.0 / spanMs
     }
 
     private fun disarm() {

@@ -270,7 +270,7 @@ internal actual fun PlatformPlayerScreen(
                 val mayRestoreQuality = streamsLadder &&
                     recovery.state == RecoveryState.IDLE &&
                     !bridge.isAudioOnly()
-                if (mayRestoreQuality && qualityRestorer.update(sample, bridge.bytesTransferred(), bridge.transferSeconds())) {
+                if (mayRestoreQuality && qualityRestorer.update(sample, bridge.bytesTransferred())) {
                     println("player: the link is fast again after a dropout; reloading for the tier it had")
                     bridge.reloadWithLadder(null)
                 }

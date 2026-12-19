@@ -108,9 +108,6 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 // Bytes the current item has downloaded so far, from its access log. Starts again
 // from zero with each new item.
 - (double)bytesTransferred;
-// Seconds the current item's requests spent transferring those bytes, from its access
-// log: idle time between requests isn't counted. Starts again from zero with each item.
-- (double)transferSeconds;
 - (float)rate;
 // YES while the player should be playing but has no data to play, so it is frozen.
 // The rate can't tell: it keeps the requested speed through a stall.
