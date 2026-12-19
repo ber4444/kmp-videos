@@ -241,6 +241,12 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   activity inside the 5 s grace period, and a swap run from its composition went with
   it, leaving the ladder downloading video for nobody. A disposed screen counts as
   hidden, and closing the player clears the holder.
+- **iOS makes the same swap from the player screen** (`Platform.ios.kt`), as there is no
+  service: 5 s after the app goes to the background, unless Picture in Picture shows the
+  video, `AVPlayerBridge.enterAudioOnly` plays the `_aac` chunklist from the same position,
+  and coming back reloads a freshly resolved ladder. AVPlayer doesn't pick the ladder's
+  audio-only tier by itself just because nobody watches. While audio only, `play` and
+  `reloadWithLadder` reload the audio item, so the give-up recovery keeps working.
 - **Measure downloads with the meter, not with `rate` samples read by hand.**
   `-PplaybackMeter=true` makes a release build log what playback downloads
   (`PlaybackMeter`), and `tools/meter.sh` turns that into a rate per state. Without

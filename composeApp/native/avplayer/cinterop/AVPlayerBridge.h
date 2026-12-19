@@ -88,6 +88,17 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 // item is in. With a ladder, the player plays that from now on, as it does after
 // -loadMultivariantPlaylist:. Without one it loads what it had.
 - (void)reloadWithLadder:(nullable NSString *)playlist;
+// While the app can't be seen, plays [url] (the `_aac` rendition's chunklist, as a
+// media playlist of its own) in place of what is loaded, from the same position, so
+// nothing but the sound is downloaded. AVPlayer won't pick the ladder's audio-only
+// tier just because nobody watches. Play and pause carry over, and -play and
+// -reloadWithLadder: reload this item while it lasts.
+- (void)enterAudioOnly:(NSURL *)url;
+// Loads what played before -enterAudioOnly: again, from the current position: the
+// ladder [playlist] if given (freshly resolved, for fresh chunklist tokens), else the
+// one it had. Does nothing unless audio only.
+- (void)leaveAudioOnlyWithLadder:(nullable NSString *)playlist;
+- (BOOL)isAudioOnly;
 // Changes whenever the item takes in data, so a stall in which it stands still is one
 // that gets nothing. Not a unit of anything.
 - (double)loadProgress;
