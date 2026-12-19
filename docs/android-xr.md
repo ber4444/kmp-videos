@@ -29,6 +29,19 @@ In Full Space:
   through the XR session's `scene.requestFullSpace()` and `requestHomeSpace()`.
   The button only appears where an XR session exists.
 
+Every `SpatialPanel` and `Orbiter` draws into a window of its own, and the
+library leaves releasing that window to the garbage collector. As of
+`androidx.xr.compose` 1.1.0-alpha01 it also never disposes a panel's content when
+the panel goes, so an Orbiter declared in that content holds on to its own window
+and to the panel, and neither is ever collected. The player opens its panels
+through `ReleasingSpatialPanel` and `ReleasingOrbiter` instead, which take the
+content out of the window as they leave (`SpatialContentHost`). The content stops
+at once; the empty window goes at the next garbage collection. To check for a
+leak, open and close the player in Full Space a few times, force a collection
+(`adb root`, then `adb shell kill -10 <pid>`) and compare `ViewRootImpl` in
+`adb shell dumpsys meminfo <package>` before and after. With the player closed it
+should be 1.
+
 Playback itself doesn't change: the same `PlaybackService` owns the player, and
 captions, downloads and background audio behave as on a phone.
 
