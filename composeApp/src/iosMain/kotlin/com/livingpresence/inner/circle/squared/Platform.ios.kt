@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
@@ -77,6 +78,8 @@ import platform.Foundation.NSURL
 import platform.Foundation.NSURLRequestReloadIgnoringLocalCacheData
 import platform.darwin.NSObject
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
+import platform.UIKit.UIApplicationDidEnterBackgroundNotification
+import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIView
 import platform.UIKit.UIImageView
 import platform.UIKit.UIImage
@@ -84,6 +87,7 @@ import platform.UIKit.UIViewContentMode
 import platform.CoreGraphics.CGImageRef
 import kotlin.math.roundToLong
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 /**
@@ -248,7 +252,9 @@ internal actual fun PlatformPlayerScreen(
                     indicatedBitrate = bridge.indicatedBitRate(),
                     bufferedAheadSeconds = bridge.secondsBufferedAhead(),
                 )
-                if (slowLink.update(sample, renditions)) {
+                // The background's audio-only item plays sound only by design, not for a
+                // slow link, and would leave "sound only" up for a moment on return.
+                if (!bridge.isAudioOnly() && slowLink.update(sample, renditions)) {
                     println(
                         "player: stalled with ${sample.bufferedAheadSeconds}s buffered ahead " +
                             "on ${sample.indicatedBitrate.toLong()} bps; playing from the buffer",
@@ -327,6 +333,60 @@ internal actual fun PlatformPlayerScreen(
     }
     
         val pipController = rememberPipController(playerLayer)
+
+        // While the app can't be seen, download only the sound (#179), as Android does
+        // (see BackgroundAudioPolicy there): AVPlayer goes on loading a video tier for
+        // nobody, so the item is swapped to the `_aac` chunklist, and back to the ladder
+        // on return. The swap waits [BACKGROUND_AUDIO_GRACE], so a quick trip out and
+        // back doesn't rebuffer twice, and never happens while Picture in Picture shows
+        // the video. Both swaps resolve the ladder again first: the synthesized playlist
+        // pins Wowza's per-session chunklist tokens, which may have gone stale meanwhile.
+        // Downloads play from the phone, and a stream with no ladder has no audio tier.
+        var inBackground by remember(url) { mutableStateOf(false) }
+        DisposableEffect(url) {
+            val center = NSNotificationCenter.defaultCenter
+            val leaving = center.addObserverForName(
+                name = UIApplicationDidEnterBackgroundNotification,
+                `object` = null,
+                queue = NSOperationQueue.mainQueue,
+            ) { _ -> inBackground = true }
+            val returning = center.addObserverForName(
+                name = UIApplicationWillEnterForegroundNotification,
+                `object` = null,
+                queue = NSOperationQueue.mainQueue,
+            ) { _ -> inBackground = false }
+            onDispose {
+                center.removeObserver(leaving)
+                center.removeObserver(returning)
+            }
+        }
+        LaunchedEffect(bridge, streamsLadder) {
+            if (!streamsLadder) return@LaunchedEffect
+            snapshotFlow { inBackground }.collectLatest { hidden ->
+                if (hidden) {
+                    delay(BACKGROUND_AUDIO_GRACE)
+                    // Picture in Picture counts as seen. Closing its window leaves the app
+                    // in the background, so look again until then.
+                    while (pipController?.isPictureInPictureActive() == true) delay(1.seconds)
+                    if (bridge.isAudioOnly()) return@collectLatest
+                    val audio = resolveRenditions(url)
+                        ?.firstOrNull { it.isAudioOnly }?.chunklistUri
+                        ?.let { NSURL.URLWithString(it) }
+                        ?: return@collectLatest
+                    currentCoroutineContext().ensureActive()
+                    println("player: in the background; playing the audio-only tier")
+                    bridge.enterAudioOnly(audio)
+                } else if (bridge.isAudioOnly()) {
+                    val fresh = withTimeoutOrNull(LADDER_WAIT) { resolveRenditions(url) }
+                    currentCoroutineContext().ensureActive()
+                    fresh?.let { renditions = it }
+                    println("player: back on screen; playing the ladder")
+                    // A failed resolution goes back to the ladder it had. If its tokens
+                    // have gone stale, the give-up recovery loads it afresh.
+                    bridge.leaveAudioOnlyWithLadder(fresh?.let { iosLadderPlaylist(it) })
+                }
+            }
+        }
     
         Box(
             modifier = Modifier.fillMaxSize()
@@ -620,6 +680,9 @@ internal actual fun LiveEventThumbnail(
 }
 
 internal actual val showsAppLinks: Boolean = false
+
+/** How long the app stays in the background before playback drops to the audio-only tier, as on Android. */
+private val BACKGROUND_AUDIO_GRACE = 5.seconds
 
 /** How often the player screen looks at AVPlayer; see [SlowLinkMonitor] and [GiveUpRecovery]. */
 private val PLAYER_POLL = 250.milliseconds
