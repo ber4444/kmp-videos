@@ -150,12 +150,13 @@ internal class PlaybackService : MediaLibraryService() {
             },
             indexChanges = downloadCenter?.changes ?: emptyFlow(),
         )
+        val itemResolver = CarItemResolver(this, client)
         val callback = CarLibraryCallback(
             appPackageName = packageName,
             scope = serviceScope,
             catalog = CarCatalog(client),
             downloads = downloads,
-            resolveItem = CarItemResolver(this, client)::resolve,
+            resolveItem = itemResolver::resolve,
             lastPlayed = lastPlayed,
             // The car's "connect on your phone" message opens what the notification opens.
             openApp = sessionActivityIntent,
@@ -182,6 +183,12 @@ internal class PlaybackService : MediaLibraryService() {
         CarProjection.watch(this)
         serviceScope.launch {
             player.followCarConnection(CarProjection.connected, callback::onCarConnected)
+        }
+
+        // While the player screen can't be seen, play only the audio. Here rather than in the
+        // screen, whose activity may be destroyed as soon as it is hidden.
+        serviceScope.launch {
+            player.followPlayerScreen(PlayerScreenStream.state, CarProjection.connected, itemResolver::resolveLadder)
         }
     }
 

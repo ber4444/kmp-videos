@@ -211,13 +211,20 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   only once the car is gone and the screen is seen, and it turns off auto-PiP.
 - **Disabling the video track does not reach the audio-only tier.** ExoPlayer
   drops audio-only variants from a multivariant playlist that also lists video
-  ones (`HlsMediaPeriod`), and with video disabled it keeps loading the first
-  variant (720p in the synthesized ladder) for its muxed audio. To download only
-  audio, play the `_aac` rendition's chunklist as its own playlist. The car does
-  (`carPlaybackUri()`), and `BackgroundAudioPolicy` swaps the phone's item to it
-  while the player activity is stopped (PiP counts as visible), then back to a
-  freshly resolved ladder on return. Track disabling is left only as the fallback
-  for items with no ladder, such as downloads.
+  ones (`HlsMediaPeriod`), and with video disabled it goes on loading one of those
+  for its muxed audio: the first (720p in the synthesized ladder) if video was off
+  from the start, or whichever adaptation picks if it was turned off mid-play. To
+  download only audio, play the `_aac` rendition's chunklist as its own playlist.
+  The car does (`carPlaybackUri()`), and the phone's item is swapped to it while the
+  player activity is stopped (PiP counts as visible), then back to a freshly resolved
+  ladder on return. Track disabling is left only as the fallback for items with no
+  ladder, such as downloads.
+- **The service owns that swap, not the player screen.** The screen only publishes its
+  item and whether it can be seen (`BackgroundAudioPolicy` → `PlayerScreenStream`);
+  `PlaybackService` follows that (`followPlayerScreen`). Android may destroy a stopped
+  activity inside the 5 s grace period, and a swap run from its composition went with
+  it, leaving the ladder downloading video for nobody. A disposed screen counts as
+  hidden, and closing the player clears the holder.
 - Captions never run for car playback: `CarLibraryCallback` closes the caption
   stream when a car starts an item or the phone connects, and the Android player
   passes `active = false` to `rememberCaptionController` while its activity is
