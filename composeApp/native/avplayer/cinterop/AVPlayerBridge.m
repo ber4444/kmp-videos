@@ -451,6 +451,13 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     }
     return progress;
 }
+- (double)bytesTransferred {
+    double bytes = 0;
+    for (AVPlayerItemAccessLogEvent *event in self.player.currentItem.accessLog.events) {
+        if (event.numberOfBytesTransferred > 0) bytes += event.numberOfBytesTransferred;
+    }
+    return bytes;
+}
 - (void)pause { [self.player pause]; }
 - (float)rate { return [self.player rate]; }
 - (BOOL)isWaitingToPlay {

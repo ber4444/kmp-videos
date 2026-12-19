@@ -105,6 +105,9 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 // Changes whenever the item takes in data, so a stall in which it stands still is one
 // that gets nothing. Not a unit of anything.
 - (double)loadProgress;
+// Bytes the current item has downloaded so far, from its access log. Starts again
+// from zero with each new item.
+- (double)bytesTransferred;
 - (float)rate;
 // YES while the player should be playing but has no data to play, so it is frozen.
 // The rate can't tell: it keeps the requested speed through a stall.
