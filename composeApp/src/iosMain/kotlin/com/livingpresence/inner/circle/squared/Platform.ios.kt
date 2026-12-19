@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
@@ -34,8 +33,11 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +54,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.ui.viewinterop.UIKitView
 import androidx.compose.ui.viewinterop.UIKitInteropProperties
 import cnames.supported.AVPlayerBridge
@@ -68,14 +71,20 @@ import platform.CoreMedia.CMTime
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.Foundation.NSError
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
+import platform.Foundation.NSURLRequestReloadIgnoringLocalCacheData
 import platform.darwin.NSObject
+import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIView
 import platform.UIKit.UIImageView
 import platform.UIKit.UIImage
 import platform.UIKit.UIViewContentMode
 import platform.CoreGraphics.CGImageRef
 import kotlin.math.roundToLong
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 /**
  * iOS actuals (Phase 7): AVPlayer-backed playback with background audio and
@@ -145,9 +154,25 @@ internal actual fun PlatformPlayerScreen(
         }
     }
 
-    var isReady by remember(url) { mutableStateOf(false) }
+    var isWaiting by remember(url) { mutableStateOf(true) }
     var isPlaying by remember(url) { mutableStateOf(false) }
-    var isSoundOnly by remember(url) { mutableStateOf(false) }
+    // Slow links: what to say over the picture, and when to play from the buffer.
+    val slowLink = remember(url) { SlowLinkMonitor() }
+    val clockStart = remember(url) { TimeSource.Monotonic.markNow() }
+    var slowLinkNotice by remember(url) { mutableStateOf(SlowLinkNotice.NONE) }
+    var renditions by remember(url) { mutableStateOf<List<com.livingpresence.mediakit.ProbedRendition>?>(null) }
+    // Longer dropouts: AVPlayer gives up, and the stream has to be loaded again.
+    val recovery = remember(bridge) {
+        val player = BridgeGiveUpPlayer(bridge) {
+            // An event opened without a connection has found no ladder, and would play
+            // on as plain 720p, with no lower tier for a slow link and no captions.
+            val found = renditions ?: withTimeoutOrNull(LADDER_WAIT) { resolveRenditions(url) }
+            renditions = found
+            found?.let { iosLadderPlaylist(it) }
+        }
+        GiveUpRecovery(player, askForStream = { askForFreshStream(url) })
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { recovery.viewerReturned() }
     var positionMs by remember(url) { mutableStateOf(0L) }
     var durationMs by remember(url) { mutableStateOf(0L) }
     var scrubFraction by remember(url) { mutableStateOf(0f) }
@@ -158,36 +183,20 @@ internal actual fun PlatformPlayerScreen(
     // rememberCaptionController for why that now outweighs the per-video reset it replaced.
     val captionController = rememberCaptionController(available = captionsAvailable)
     var showStats by remember(url) { mutableStateOf(false) }
-    var renditions by remember(url) { mutableStateOf<List<com.livingpresence.mediakit.ProbedRendition>?>(null) }
 
         LaunchedEffect(url) {
-            val eventNumber = parseEventNumber(url) ?: return@LaunchedEffect
-            // Resolve siblings against the host of the URL being played, not
-            // the configured default. An account restricted to a manifest is
-            // issued no host, so Default would build an unresolvable URL and
-            // silently find no ladder — and therefore no captions.
-            val config = com.livingpresence.mediakit.MediaKitConfig.forStreamUrl(url)
-                ?: com.livingpresence.mediakit.MediaKitConfig.Default
-            val ladderResolver = com.livingpresence.mediakit.LadderResolver(createHttpClient(), config)
-            val ladder = async {
-                try {
-                    ladderResolver.resolve(eventNumber)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    null
-                }
-            }
+            val ladder = async { resolveRenditions(url) }
             if (streamsLadder) {
                 // Playback waits for the ladder, but not for long: a slow probe
                 // starts the plain 720p stream instead, and the ladder still
                 // arrives below for captions.
                 val playlist = withTimeoutOrNull(LADDER_WAIT) { ladder.await() }
-                    ?.let { iosLadderPlaylist(it.renditions) }
+                    ?.let { iosLadderPlaylist(it) }
                 if (playlist != null) bridge.loadMultivariantPlaylist(playlist) else bridge.loadURL(nsUrl)
                 bridge.play()
             }
-            renditions = ladder.await()?.renditions
+            // Null, offline, must not undo what the recovery has found meanwhile.
+            ladder.await()?.let { renditions = it }
         }
     
         // Live captions read the audio-only `_aac` rendition over HTTP instead of
@@ -206,6 +215,59 @@ internal actual fun PlatformPlayerScreen(
             CaptionSegmentFeeder(captionHttp).stream(audioChunklistUrl) { positionMs / 1000.0 }
         }
 
+        // What the player is doing is polled on a wall-clock timer, not read in the
+        // time observer below: AVPlayer calls that observer as playback time advances,
+        // so it goes quiet for exactly as long as playback is frozen. That includes the
+        // play/pause button, which would otherwise stay on "Pause" after pausing during
+        // a freeze, with no way to resume.
+        LaunchedEffect(bridge) {
+            while (true) {
+                val nowMs = clockStart.elapsedNow().inWholeMilliseconds
+                if (localFile == null) {
+                    recovery.check(nowMs, scope = this)
+                } else if (bridge.hasGivenUp() && bridge.rate() > 0f) {
+                    // A download plays from this device, so there is no connection to wait
+                    // for. Play pressed outside this screen only has to load it again.
+                    bridge.play()
+                }
+                // The time observer below is quiet during a freeze, when the viewer can
+                // still move the slider.
+                val seconds = CMTimeGetSeconds(bridge.currentTime())
+                if (seconds.isFinite()) positionMs = (seconds * 1000.0).roundToLong()
+                // AVPlayer pauses itself when it gives up, but the viewer didn't.
+                val recovering = recovery.state == RecoveryState.RECONNECTING
+                isWaiting = recovering || bridge.isWaitingToPlay()
+                isPlaying = recovering || bridge.rate() > 0f
+
+                val sample = PlayerSample(
+                    nowMs = nowMs,
+                    wantsToPlay = bridge.rate() > 0f,
+                    isPlaying = bridge.isPlaybackActive(),
+                    isStalled = bridge.isStalled(),
+                    videoFrameRate = bridge.videoFrameRate(),
+                    indicatedBitrate = bridge.indicatedBitRate(),
+                    bufferedAheadSeconds = bridge.secondsBufferedAhead(),
+                )
+                if (slowLink.update(sample, renditions)) {
+                    println(
+                        "player: stalled with ${sample.bufferedAheadSeconds}s buffered ahead " +
+                            "on ${sample.indicatedBitrate.toLong()} bps; playing from the buffer",
+                    )
+                    bridge.playImmediately()
+                }
+                val notice = when (recovery.state) {
+                    RecoveryState.IDLE -> slowLink.notice
+                    RecoveryState.RECONNECTING -> SlowLinkNotice.RECONNECTING
+                    RecoveryState.STOPPED -> SlowLinkNotice.STOPPED
+                }
+                if (notice != slowLinkNotice) {
+                    println("player: slow link notice ${slowLinkNotice.name} -> ${notice.name}")
+                    slowLinkNotice = notice
+                }
+                delay(PLAYER_POLL)
+            }
+        }
+
         DisposableEffect(url) {
             bridge.play()
 
@@ -217,22 +279,12 @@ internal actual fun PlatformPlayerScreen(
             ) { time: CValue<CMTime> ->
                 val seconds = CMTimeGetSeconds(time)
                 if (!seconds.isNaN()) positionMs = (seconds * 1000.0).roundToLong()
-                val rate = bridge.rate()
-                isPlaying = rate > 0f
-                // Paused, the frame rate is 0 whatever the tier, so keep the last answer.
-                // Once set, only a drawn frame clears it: the bitrate is back on a video
-                // tier seconds before the picture is.
-                if (isPlaying) {
-                    isSoundOnly = bridge.videoFrameRate() == 0f &&
-                        (isSoundOnly || isAudioOnlyBitrate(bridge.indicatedBitRate(), renditions))
-                }
                 bridge.videoSize().useContents {
                     if (width > 0.0 && height > 0.0) videoAspectRatio = (width / height).toFloat()
                 }
                 val durSeconds = CMTimeGetSeconds(bridge.duration())
                 if (!durSeconds.isNaN() && durSeconds > 0.0) {
                     durationMs = (durSeconds * 1000.0).roundToLong()
-                    isReady = true
                 }
             }
     
@@ -294,13 +346,6 @@ internal actual fun PlatformPlayerScreen(
                     properties = UIKitInteropProperties(interactionMode = null),
                     onRelease = { bridge.replaceCurrentItemWithItem(null) },
                 )
-    
-                if (!isReady) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.align(Alignment.Center),
-                        color = Color.White,
-                    )
-                }
             }
     
             // Match Android: tapping the video only shows or hides controls.
@@ -346,13 +391,22 @@ internal actual fun PlatformPlayerScreen(
                                     .toLong()
                                     .coerceIn(0L, durationMs)
                                 bridge.seekToTime(CMTimeMakeWithSeconds(target / 1000.0, 600))
+                                positionMs = target // Now, not at the next poll.
                                 isScrubbing = false
                             },
                             onPlayPauseToggle = {
-                                if (isPlaying) bridge.pause() else bridge.play()
+                                if (isPlaying) {
+                                    recovery.viewerPaused()
+                                    bridge.pause()
+                                } else {
+                                    recovery.viewerPlayed()
+                                    bridge.play()
+                                }
+                                isPlaying = !isPlaying // Now, not at the next poll.
                             },
                             onJumpToLive = {
                                 bridge.seekToTime(CMTimeMakeWithSeconds(durationMs / 1000.0, 600))
+                                recovery.viewerPlayed()
                                 bridge.play()
                             },
                             onThumbCenterXChanged = { thumbCenterRootX = it },
@@ -426,12 +480,23 @@ internal actual fun PlatformPlayerScreen(
                 }
             }
 
-            // Above the tap area, which would otherwise hide it from VoiceOver. It
-            // takes no touches itself, and makes way for the scrub preview.
-            SoundOnlyNotice(
-                visible = isSoundOnly && !isScrubbing,
+            // Above the tap area, which would otherwise hide them from VoiceOver. They
+            // take no touches themselves, and make way for the scrub preview.
+            Column(
                 modifier = Modifier.align(Alignment.Center),
-            )
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                BufferingSpinner(visible = isWaiting && !isScrubbing)
+                SlowConnectionNotice(
+                    // While playback waits there is no sound either.
+                    notice = when {
+                        isScrubbing -> SlowLinkNotice.NONE
+                        isWaiting && slowLinkNotice == SlowLinkNotice.SOUND_ONLY -> SlowLinkNotice.NONE
+                        else -> slowLinkNotice
+                    },
+                )
+            }
     }
 }
 
@@ -450,9 +515,9 @@ internal actual fun PlatformPlayerScreen(
  * [configureBackgroundAudio]) and an `UIBackgroundModes: audio` Info.plist entry
  * are prerequisites for PiP to engage at all; both are already in place.
  *
- * **The Simulator does not implement Picture in Picture.** `isPictureInPictureSupported()`
- * still answers true there, so this returns a controller that will never produce a
- * PiP window — which is why this feature can only be judged on a device, and why
+ * **Test it on an iPad Simulator, or a device.** The iPad (A16) one, on iOS 26.5, opens
+ * the window; the iPhone ones say Picture in Picture isn't supported and get null here.
+ * Older iPhone Simulators said it was and then never opened a window, which is why
  * [PipStartFailureLogger] exists rather than leaving a silent no-op.
  */
 @Composable
@@ -463,12 +528,25 @@ private fun rememberPipController(layer: AVPlayerLayer): AVPictureInPictureContr
     // The controller holds its delegate *weakly*, so the logger has to be
     // retained alongside it — remembered on the same key, released together.
     val delegate = remember(layer) { PipStartFailureLogger() }
-    return remember(layer, delegate) {
+    val controller = remember(layer, delegate) {
         AVPictureInPictureController(playerLayer = layer).apply {
             canStartPictureInPictureAutomaticallyFromInline = true
             setDelegate(delegate)
         }
     }
+    // iOS opens the window by itself on the way out, but doesn't close it on the way
+    // back: the viewer returned to an empty player with the concert still in a corner.
+    DisposableEffect(controller) {
+        val observer = NSNotificationCenter.defaultCenter.addObserverForName(
+            name = UIApplicationDidBecomeActiveNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ ->
+            if (controller.isPictureInPictureActive()) controller.stopPictureInPicture()
+        }
+        onDispose { NSNotificationCenter.defaultCenter.removeObserver(observer) }
+    }
+    return controller
 }
 
 /**
@@ -542,3 +620,59 @@ internal actual fun LiveEventThumbnail(
 }
 
 internal actual val showsAppLinks: Boolean = false
+
+/** How often the player screen looks at AVPlayer; see [SlowLinkMonitor] and [GiveUpRecovery]. */
+private val PLAYER_POLL = 250.milliseconds
+
+/** The quality tiers of the numbered event at [url]. Null for any other stream, or if none answers. */
+private suspend fun resolveRenditions(url: String): List<com.livingpresence.mediakit.ProbedRendition>? {
+    val eventNumber = parseEventNumber(url) ?: return null
+    // Resolve siblings against the host of the URL being played, not
+    // the configured default. An account restricted to a manifest is
+    // issued no host, so Default would build an unresolvable URL and
+    // silently find no ladder — and therefore no captions.
+    val config = com.livingpresence.mediakit.MediaKitConfig.forStreamUrl(url)
+        ?: com.livingpresence.mediakit.MediaKitConfig.Default
+    return try {
+        com.livingpresence.mediakit.LadderResolver(createHttpClient(), config).resolve(eventNumber)?.renditions
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/** AVPlayer, as [GiveUpRecovery] sees it. [ladder] is the playlist to reload, null to load what it had. */
+private class BridgeGiveUpPlayer(
+    private val bridge: AVPlayerBridge,
+    private val ladder: suspend () -> String?,
+) : GiveUpPlayer {
+    override fun hasGivenUp(): Boolean = bridge.hasGivenUp()
+    override fun wantsToPlay(): Boolean = bridge.rate() > 0f
+    override fun isPlaying(): Boolean = bridge.isPlaybackActive()
+    override fun isStalled(): Boolean = bridge.isStalled()
+    override fun loadProgress(): Double = bridge.loadProgress()
+    override suspend fun reloadAndPlay() {
+        val playlist = ladder()
+        // The viewer may have paused meanwhile, and a reload plays.
+        currentCoroutineContext().ensureActive()
+        println("player: the stream answers again; loading it afresh, gave up: ${bridge.hasGivenUp()}")
+        bridge.reloadWithLadder(playlist)
+    }
+}
+
+/**
+ * Asks for [url] over a connection of its own. One left over from before the dropout
+ * can stay dead for a long time after the network is back, and a cached copy would
+ * answer without any network at all.
+ */
+private suspend fun askForFreshStream(url: String): StreamAnswer {
+    val client = HttpClient(Darwin) {
+        engine { configureRequest { setCachePolicy(NSURLRequestReloadIgnoringLocalCacheData) } }
+    }
+    return try {
+        client.askForStream(url)
+    } finally {
+        client.close()
+    }
+}

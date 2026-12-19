@@ -1,0 +1,114 @@
+package com.livingpresence.inner.circle.squared
+
+import com.livingpresence.mediakit.ProbedRendition
+
+/**
+ * What the iOS player says over the picture when the connection can't keep up.
+ *
+ * [SOUND_ONLY] is for AVPlayer on the ladder's audio-only tier: sound plays, but
+ * there is no moving picture. [WAITING] is for a stall after playback started,
+ * when nothing plays at all. Before it existed, a drop to 250 kbps froze the
+ * picture for up to 12 seconds with no word of why (#165).
+ */
+internal enum class SlowLinkNotice(val text: String?) {
+    NONE(null),
+    SOUND_ONLY("Slow connection, sound only"),
+    WAITING("Slow connection, waiting for the stream"),
+
+    /** [GiveUpRecovery] is waiting for the connection, or loading the stream again. */
+    RECONNECTING("Connection lost, reconnecting"),
+
+    /** [GiveUpRecovery] has stopped trying. Also for a stream that never loaded. */
+    STOPPED("Couldn't load the stream. Press Play to try again."),
+}
+
+/**
+ * One look at the iOS player, taken by the player screen's 4 Hz pump.
+ *
+ * @property wantsToPlay the requested rate is above zero, so the viewer hasn't paused.
+ * AVPlayer keeps the rate while it waits for data, so this is true during a stall.
+ * @property isPlaying AVPlayer's time control status says it is playing.
+ * @property isStalled AVPlayer is waiting for data with an item to play.
+ * @property videoFrameRate frames drawn per second; 0 while only sound plays.
+ * @property indicatedBitrate the declared `BANDWIDTH` of the variant AVPlayer last
+ * switched to, or 0 or less while unknown.
+ * @property bufferedAheadSeconds media loaded past the playhead, in seconds.
+ */
+internal data class PlayerSample(
+    val nowMs: Long,
+    val wantsToPlay: Boolean,
+    val isPlaying: Boolean,
+    val isStalled: Boolean,
+    val videoFrameRate: Float,
+    val indicatedBitrate: Double,
+    val bufferedAheadSeconds: Double,
+)
+
+/**
+ * Follows the iOS player through slow links: which [SlowLinkNotice] to show, and
+ * when to make AVPlayer play from the buffer it already has.
+ *
+ * AVPlayer waits out a stall until it predicts it can play on without another
+ * one. After a drop from 3 Mbps to 500 kbps that wait lasted about 10 seconds in
+ * the Simulator (#164), and after a drop to 250 kbps up to 12 (#165). When the
+ * stall has lasted [resumeAfterMs] and at least [resumeBufferSeconds] of media
+ * are loaded past the playhead, [update] answers true, and the screen asks
+ * AVPlayer to play immediately. Playing those seconds and then waiting again
+ * beats a frozen picture, and AVPlayer goes on switching tiers meanwhile.
+ * [resumeSpacingMs] keeps the requests from coming back to back.
+ *
+ * Common code, not `iosMain`, so `commonTest` covers it on every target, CI's
+ * included.
+ */
+internal class SlowLinkMonitor(
+    private val noticeDelayMs: Long = 2_000,
+    private val resumeAfterMs: Long = 1_500,
+    private val resumeBufferSeconds: Double = 3.0,
+    private val resumeSpacingMs: Long = 5_000,
+) {
+    /** The notice to show after the last [update]. */
+    var notice: SlowLinkNotice = SlowLinkNotice.NONE
+        private set
+
+    private var hasPlayed = false
+    private var soundOnly = false
+    private var stalledSinceMs: Long? = null
+    private var lastResumeMs: Long? = null
+
+    /**
+     * Takes [sample], updates [notice], and answers whether the player should
+     * resume from its buffer now. [renditions] is the resolved ladder, or null
+     * while it isn't known.
+     */
+    fun update(sample: PlayerSample, renditions: List<ProbedRendition>?): Boolean {
+        if (sample.isPlaying) hasPlayed = true
+
+        // Paused, the frame rate is 0 whatever the tier, so keep the last answer.
+        // Once set, only a drawn frame clears it: the bitrate is back on a video
+        // tier seconds before the picture is.
+        if (sample.wantsToPlay) {
+            soundOnly = sample.videoFrameRate == 0f &&
+                (soundOnly || isAudioOnlyBitrate(sample.indicatedBitrate, renditions))
+        }
+
+        // The first load has a spinner of its own, so a stall counts only once
+        // something has played.
+        val stalled = sample.wantsToPlay && sample.isStalled && hasPlayed
+        if (!stalled) stalledSinceMs = null else if (stalledSinceMs == null) stalledSinceMs = sample.nowMs
+        val stalledForMs = stalledSinceMs?.let { sample.nowMs - it }
+
+        notice = when {
+            // Nothing plays during a stall, sound included, so it outranks sound only.
+            stalledForMs != null && stalledForMs >= noticeDelayMs -> SlowLinkNotice.WAITING
+            soundOnly -> SlowLinkNotice.SOUND_ONLY
+            else -> SlowLinkNotice.NONE
+        }
+
+        val resume = stalledForMs != null &&
+            stalledForMs >= resumeAfterMs &&
+            sample.bufferedAheadSeconds >= resumeBufferSeconds &&
+            lastResumeMs.let { it == null || sample.nowMs - it >= resumeSpacingMs }
+        if (resume) lastResumeMs = sample.nowMs
+        return resume
+    }
+}

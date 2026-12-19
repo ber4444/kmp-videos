@@ -51,13 +51,13 @@ class LadderSynthesizerTest {
             #EXTM3U
             #EXT-X-VERSION:6
 
-            #EXT-X-STREAM-INF:BANDWIDTH=1000000,AVERAGE-BANDWIDTH=900000,RESOLUTION=1280x720,CODECS="avc1.42c01f,mp4a.40.2"
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,CODECS="avc1.42c01f,mp4a.40.2"
             https://host/live/event14/chunklist_w1_DVR.m3u8
-            #EXT-X-STREAM-INF:BANDWIDTH=507000,AVERAGE-BANDWIDTH=456300,RESOLUTION=640x360,CODECS="avc1.4d401e,mp4a.40.2"
+            #EXT-X-STREAM-INF:BANDWIDTH=507000,RESOLUTION=640x360,CODECS="avc1.4d401e,mp4a.40.2"
             https://host/live/event14_360p/chunklist_w2_DVR.m3u8
-            #EXT-X-STREAM-INF:BANDWIDTH=262000,AVERAGE-BANDWIDTH=235800,RESOLUTION=284x160,CODECS="avc1.42c015,mp4a.40.2"
+            #EXT-X-STREAM-INF:BANDWIDTH=262000,RESOLUTION=284x160,CODECS="avc1.42c015,mp4a.40.2"
             https://host/live/event14_160p/chunklist_w3_DVR.m3u8
-            #EXT-X-STREAM-INF:BANDWIDTH=51000,AVERAGE-BANDWIDTH=45900,CODECS="mp4a.40.2"
+            #EXT-X-STREAM-INF:BANDWIDTH=51000,CODECS="mp4a.40.2"
             https://host/live/event14_aac/chunklist_w4_DVR.m3u8
         """.trimIndent() + "\n"
 
@@ -106,6 +106,17 @@ class LadderSynthesizerTest {
         assertTrue(playlist.contains("#EXT-X-VERSION:6"))
         // No STREAM-INF lines.
         assertEquals(0, PlaylistInspector.parseMaster(playlist).size)
+    }
+
+    @Test
+    fun synthesize_declaresTheServersBandwidthAndNoGuessedAverage() {
+        // The server's BANDWIDTH already runs below what the streams use, so an
+        // AVERAGE-BANDWIDTH derived from it would only understate them further.
+        val tiers = listOf(p720, p360, p160, audio)
+        val variants = PlaylistInspector.parseMaster(LadderSynthesizer.synthesize(tiers))
+
+        assertEquals(tiers.map { it.bandwidthBitsPerSecond }, variants.map { it.bandwidthBitsPerSecond })
+        variants.forEach { assertEquals(null, it.averageBandwidthBitsPerSecond, it.uri) }
     }
 
     @Test

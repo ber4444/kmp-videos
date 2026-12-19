@@ -63,9 +63,11 @@ build number from the store at build time, so don't bump `versionCode` or
 `MARKETING_VERSION`. The "Codemagic" section of `docs/building.md` lists the
 dashboard-side pieces (variable groups, keystore reference, ASC integration).
 
-The Robolectric suites live in `composeApp/src/androidHostTest`. CI runs on Linux,
-so iOS tasks are disabled there and nothing in CI compiles Kotlin/Native. If you
-touch `iosMain`, Swift, or the cinterop, build the iOS framework locally.
+The Robolectric suites live in `composeApp/src/androidHostTest`. Most CI jobs run
+on Linux, where the iOS targets are disabled. The `ios` job runs on macOS: it links
+the simulator framework, AVPlayerBridge included, and runs
+`:composeApp:iosSimulatorArm64Test`. It doesn't touch Swift or `iosApp/`, so if you
+change those, build the app locally.
 
 Toolchain: **JDK 21 everywhere, one version.** The Gradle daemon
 (`gradle/gradle-daemon-jvm.properties`), compilation (`jvmToolchain`, `jvmTarget` and
@@ -150,6 +152,15 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   ignores the def's `sources =`. If you call a new AVPlayer method from Kotlin,
   route it through `composeApp/native/avplayer/cinterop/AVPlayerBridge.{h,m}`:
   cinterop doesn't merge AVPlayer's category methods.
+- **AVPlayer doesn't survive a dropout of some 20 seconds or more.** Usually it gives
+  up: it posts `AVPlayerItemFailedToPlayToEndTime`, pauses itself and never asks for
+  data again, even with the connection back. Now and then it stays waiting instead, and
+  reports nothing. Neither play nor a seek revives the item. Only a new one does, which
+  `GiveUpRecovery` loads once the stream answers again, as does `AVPlayerBridge.play`
+  after a give-up. Code that reads the rate or `timeControlStatus` sees a plain pause
+  after a give-up, so check `hasGivenUp` too. Test player changes with the link cut for
+  40 s, not only slowed, and with connections *refused*: on a link that merely goes
+  quiet AVPlayer often recovers by itself.
 - **R8**: `androidApp/proguard-rules.pro` deliberately has no blanket
   `-keep class pkg.** { *; }` rules. Libraries ship their consumer rules, and AGP
   keeps manifest components. Add a targeted rule only for a demonstrated
