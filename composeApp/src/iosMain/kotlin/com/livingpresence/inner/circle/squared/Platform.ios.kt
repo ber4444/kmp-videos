@@ -604,7 +604,7 @@ internal actual fun LiveEventThumbnail(
     var bitmap by remember(eventNumber) { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(eventNumber, streamUrl) {
-        bitmap = engine.getFrame(eventNumber, 0L, streamUrl)
+        bitmap = engine.getFrame(eventNumber, 0L, streamUrl, FramePatience.GALLERY_THUMBNAIL)
     }
 
     if (bitmap != null) {
