@@ -246,6 +246,9 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 @property (nonatomic, strong) NSURL *audioOnlyURL;
 // Set from whichever thread posts the notification.
 @property (atomic, assign) BOOL itemGaveUp;
+// Seeks started by -seekToTime: that AVPlayer hasn't finished. Main queue only.
+@property (nonatomic, assign) NSInteger pendingSeeks;
+@property (nonatomic, assign) CFAbsoluteTime lastSeekStart;
 @end
 
 @implementation AVPlayerBridge
@@ -491,7 +494,23 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 }
 
 - (CMTime)currentTime { return self.player.currentTime; }
-- (void)seekToTime:(CMTime)time { [self.player seekToTime:time]; }
+- (void)seekToTime:(CMTime)time {
+    self.pendingSeeks += 1;
+    self.lastSeekStart = CFAbsoluteTimeGetCurrent();
+    __weak AVPlayerBridge *weakSelf = self;
+    // AVPlayer calls back once per seek: finished, or not when a later seek or a new
+    // item interrupts it. Either way that seek is over.
+    [self.player seekToTime:time completionHandler:^(BOOL finished) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AVPlayerBridge *bridge = weakSelf;
+            if (bridge != nil && bridge.pendingSeeks > 0) bridge.pendingSeeks -= 1;
+        });
+    }];
+}
+
+- (BOOL)isSeeking {
+    return self.pendingSeeks > 0 && CFAbsoluteTimeGetCurrent() - self.lastSeekStart < 15.0;
+}
 
 - (id)addPeriodicTimeObserverForInterval:(CMTime)interval
                                    queue:(dispatch_queue_t)queue
