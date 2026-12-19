@@ -183,6 +183,8 @@ internal class PlaybackService : MediaLibraryService() {
         serviceScope.launch {
             player.followCarConnection(CarProjection.connected, callback::onCarConnected)
         }
+        // Does nothing unless the build was made with -PplaybackMeter=true.
+        PlaybackMeter.attach(player, serviceScope, CarProjection.connected)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
