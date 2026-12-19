@@ -251,6 +251,10 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   session. Spatial offsets are y-up: a gap *below* a panel is a negative `y`.
   A `Subspace` holds its content to the recommended content box, so panels side
   by side must fit it together, or the last one is squeezed.
+  Open panels and Orbiters with `ReleasingSpatialPanel` and `ReleasingOrbiter`,
+  never the library's own `SpatialPanel` and `Orbiter`: an Orbiter inside a panel
+  otherwise keeps both windows, and their running content, alive after they close
+  (see `SpatialContentHost`).
   Check XR changes in the Android XR emulator (setup in `docs/android-xr.md`);
   CI only compiles them.
 - Captions run on Soniox only. Deepgram code still compiles, but nothing renders
