@@ -31,10 +31,17 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 
 // Decodes one frame from any stream AVPlayer can play, including ordinary HLS
 // playlists (which AVAssetImageGenerator cannot thumbnail unless they expose an
-// I-frame-only rendition). The callback always runs on the main queue.
-+ (void)capturePreviewFrameForURL:(NSURL *)url
-                            atTime:(CMTime)time
-                        completion:(PreviewFrameCallback)completion;
+// I-frame-only rendition). The callback always runs on the main queue, once.
+//
+// The error is NSURLErrorTimedOut when no frame came in time, which on a slow link
+// says nothing about the stream, and anything else when the stream can't be played.
+//
+// Run the returned block, from any thread, once nobody wants the frame any more:
+// the capture downloads from the same link as the player. Running it after the
+// callback does nothing.
++ (dispatch_block_t)capturePreviewFrameForURL:(NSURL *)url
+                                       atTime:(CMTime)time
+                                   completion:(PreviewFrameCallback)completion;
 
 // Decodes one HLS "packed audio" segment — an ID3 header followed by raw ADTS
 // AAC frames, which is what the `_aac` rendition serves — into mono float PCM.
@@ -82,6 +89,18 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 // The rate can't tell: it keeps the requested speed through a stall.
 - (BOOL)isWaitingToPlay;
 - (void)setMuted:(BOOL)muted;
+
+// Stalls. -rate stays above zero while AVPlayer waits for data, so these read
+// its time control status instead.
+// YES while the picture and sound actually move.
+- (BOOL)isPlaybackActive;
+// YES while AVPlayer has an item, has been asked to play, and waits for data.
+- (BOOL)isStalled;
+// Seconds of media loaded past the playhead, in the loaded range that holds it.
+- (double)secondsBufferedAhead;
+// Plays from whatever is buffered now, instead of waiting until AVPlayer
+// predicts it can play on without stalling.
+- (void)playImmediately;
 
 // Time / seeking (CMTime values)
 - (CMTime)duration;

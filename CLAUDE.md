@@ -63,9 +63,11 @@ build number from the store at build time, so don't bump `versionCode` or
 `MARKETING_VERSION`. The "Codemagic" section of `docs/building.md` lists the
 dashboard-side pieces (variable groups, keystore reference, ASC integration).
 
-The Robolectric suites live in `composeApp/src/androidHostTest`. CI runs on Linux,
-so iOS tasks are disabled there and nothing in CI compiles Kotlin/Native. If you
-touch `iosMain`, Swift, or the cinterop, build the iOS framework locally.
+The Robolectric suites live in `composeApp/src/androidHostTest`. Most CI jobs run
+on Linux, where the iOS targets are disabled. The `ios` job runs on macOS: it links
+the simulator framework, AVPlayerBridge included, and runs
+`:composeApp:iosSimulatorArm64Test`. It doesn't touch Swift or `iosApp/`, so if you
+change those, build the app locally.
 
 Toolchain: **JDK 21 everywhere, one version.** The Gradle daemon
 (`gradle/gradle-daemon-jvm.properties`), compilation (`jvmToolchain`, `jvmTarget` and
@@ -233,10 +235,11 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - **Measure downloads with the meter, not with `rate` samples read by hand.**
   `-PplaybackMeter=true` makes a release build log what playback downloads
   (`PlaybackMeter`), and `tools/meter.sh` turns that into a rate per state. Without
-  the property R8 removes the meter. The player loads the ladder in bursts about 50 s
-  apart, so a rate over a short window can read 0 or 6000 kbps for the same 1.1 Mbps
-  stream. The script measures from one refill to another. The meter's lines must never
-  carry a URI.
+  the property R8 removes the meter. One sample misleads: the player fills its buffer
+  in a burst as it starts, and on a low-RAM phone, or a build from before #162, it
+  goes on loading in bursts, so the same 1.1 Mbps stream can read 0 or 6000 kbps. The
+  script leaves the opening burst out, and measures from one refill to another where
+  there are refills. The meter's lines must never carry a URI.
 - Captions never run for car playback: `CarLibraryCallback` closes the caption
   stream when a car starts an item or the phone connects, and the Android player
   passes `active = false` to `rememberCaptionController` while its activity is
