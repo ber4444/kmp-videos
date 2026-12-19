@@ -113,6 +113,11 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 - (CMTime)duration;
 - (CMTime)currentTime;
 - (void)seekToTime:(CMTime)time;
+// YES from -seekToTime: until AVPlayer has finished that seek (or the newest of
+// several). Meanwhile -currentTime and the time observer can still report the
+// position from before it, which a slider must not follow. Gives up after 15 s, in
+// case AVPlayer never calls back.
+- (BOOL)isSeeking;
 
 // Periodic time observation (pass nil for queue to use the main queue).
 - (id)addPeriodicTimeObserverForInterval:(CMTime)interval

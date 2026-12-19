@@ -231,9 +231,11 @@ internal actual fun PlatformPlayerScreen(
                     bridge.play()
                 }
                 // The time observer below is quiet during a freeze, when the viewer can
-                // still move the slider.
+                // still move the slider. While a seek runs, AVPlayer can still report the
+                // time it left, and the slider would jump back there (#183): the release
+                // already put positionMs at the target.
                 val seconds = CMTimeGetSeconds(bridge.currentTime())
-                if (seconds.isFinite()) positionMs = (seconds * 1000.0).roundToLong()
+                if (seconds.isFinite() && !bridge.isSeeking()) positionMs = (seconds * 1000.0).roundToLong()
                 // AVPlayer pauses itself when it gives up, but the viewer didn't.
                 val recovering = recovery.state == RecoveryState.RECONNECTING
                 isWaiting = recovering || bridge.isWaitingToPlay()
@@ -278,7 +280,7 @@ internal actual fun PlatformPlayerScreen(
                 queue = null,
             ) { time: CValue<CMTime> ->
                 val seconds = CMTimeGetSeconds(time)
-                if (!seconds.isNaN()) positionMs = (seconds * 1000.0).roundToLong()
+                if (!seconds.isNaN() && !bridge.isSeeking()) positionMs = (seconds * 1000.0).roundToLong()
                 bridge.videoSize().useContents {
                     if (width > 0.0 && height > 0.0) videoAspectRatio = (width / height).toFloat()
                 }
