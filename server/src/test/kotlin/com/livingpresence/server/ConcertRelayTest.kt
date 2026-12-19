@@ -19,6 +19,8 @@ import kotlin.test.assertTrue
 
 private const val CONCERTS_URL = "https://lists.example/concerts.txt"
 private const val SOURCE = "https://media.example:443"
+private const val EVENT_15 = "$CONCERTS_RELAY_PREFIX/live/event15"
+private val CHUNKLIST = Regex("""/live/event\d+(_360p)?/chunklist[A-Za-z0-9_]*\.m3u8""")
 
 class ConcertRelayTest {
 
@@ -32,6 +34,7 @@ class ConcertRelayTest {
                 request.url.host == "lists.example" -> respond(
                     "$SOURCE/live/event15/playlist.m3u8?DVR Saturday concert\n" +
                         "# a comment\n" +
+                        "$SOURCE/live/event17/playlist.m3u8?DVR\n" +
                         "$SOURCE/vod/recital/playlist.m3u8\n",
                 )
                 path == "/live/event15/playlist.m3u8" -> respond(
@@ -42,7 +45,14 @@ class ConcertRelayTest {
                     playlist("$SOURCE/live/event15_360p/chunklist_w2.m3u8"),
                     headers = headersOf(HttpHeaders.ContentType, "application/vnd.apple.mpegurl"),
                 )
-                path == "/live/event15/media_w1_DVR_0.ts" -> respond(
+                path == "/live/event17/playlist.m3u8" -> respond(playlist("chunklist_w1_DVR.m3u8"))
+                path == "/vod/recital/playlist.m3u8" -> respond(playlist("part0.ts"))
+                // Like Wowza, which takes any number, or none, and repeats it in the names.
+                CHUNKLIST.matches(path) -> respond(
+                    playlist(path.substringAfterLast('/').replace("chunklist", "media").replace(".m3u8", "_0.ts")),
+                    headers = headersOf(HttpHeaders.ContentType, "application/vnd.apple.mpegurl"),
+                )
+                path.startsWith("/live/event15/media") || path == "/vod/recital/part0.ts" -> respond(
                     "segment-bytes",
                     if (request.headers[HttpHeaders.Range] != null) HttpStatusCode.PartialContent else HttpStatusCode.OK,
                     headersOf(HttpHeaders.ContentType, "video/mp2t"),
@@ -62,6 +72,7 @@ class ConcertRelayTest {
         assertEquals(
             listOf(
                 "http://localhost$CONCERTS_RELAY_PREFIX/live/event15/playlist.m3u8?DVR Saturday concert",
+                "http://localhost$CONCERTS_RELAY_PREFIX/live/event17/playlist.m3u8?DVR",
                 "http://localhost$CONCERTS_RELAY_PREFIX/vod/recital/playlist.m3u8",
             ),
             body.lines().filter { it.isNotEmpty() },
@@ -81,12 +92,13 @@ class ConcertRelayTest {
 
     @Test
     fun aListedPlaylistAndItsSegmentsAreServed() = relayApp {
-        val playlist = client.get("$CONCERTS_RELAY_PREFIX/live/event15/playlist.m3u8?DVR")
-        val segment = client.get("$CONCERTS_RELAY_PREFIX/live/event15/media_w1_DVR_0.ts")
+        val playlist = client.get("$EVENT_15/playlist.m3u8?DVR")
+        val segment = client.get("$EVENT_15/${segmentName()}")
 
         assertEquals(HttpStatusCode.OK, playlist.status)
-        assertTrue(playlist.bodyAsText().contains("chunklist_w1_DVR.m3u8"))
         assertEquals("*", playlist.headers[HttpHeaders.AccessControlAllowOrigin])
+        // The source is asked for its own names.
+        assertTrue(requested.containsAll(listOf("/live/event15/chunklist_w1_DVR.m3u8", "/live/event15/media_w1_DVR_0.ts")))
         assertEquals("segment-bytes", segment.bodyAsText())
         assertEquals("video/mp2t", segment.headers[HttpHeaders.ContentType])
     }
@@ -97,14 +109,55 @@ class ConcertRelayTest {
 
         assertEquals(HttpStatusCode.OK, response.status)
         // Absolute source URLs in a playlist come back pointing at this service.
-        val body = response.bodyAsText()
-        assertTrue(body.contains("http://localhost$CONCERTS_RELAY_PREFIX/live/event15_360p/chunklist_w2.m3u8"))
-        assertFalse(body.contains("media.example"))
+        val chunklist = nameIn(response.bodyAsText())
+        assertTrue(chunklist.startsWith("http://localhost$CONCERTS_RELAY_PREFIX/live/event15_360p/chunklist_w"))
+        assertFalse(chunklist.contains("media.example"))
+        assertEquals(HttpStatusCode.OK, client.get(chunklist.removePrefix("http://localhost")).status)
+        assertEquals("/live/event15_360p/chunklist_w2.m3u8", requested.last())
+    }
+
+    @Test
+    fun namesThisServiceDidNotHandOutAreRefused() = relayApp {
+        val issued = segmentName()
+        val fromAnotherConcert = nameIn(client.get("$CONCERTS_RELAY_PREFIX/live/event17/playlist.m3u8?DVR").bodyAsText())
+        requested.clear()
+
+        val names = listOf(
+            // The source serves all of these but the last three.
+            "chunklist_w1_DVR.m3u8", "chunklist_w999999999_DVR.m3u8", "chunklist_wabc_DVR.m3u8",
+            "chunklist_w_DVR.m3u8", "chunklist_DVR.m3u8", "chunklist_w99999999999999999999999_DVR.m3u8",
+            "media_w1_DVR_0.ts", "media_DVR_0.ts", "manifest.mpd",
+            issued.uppercase().replace("MEDIA_W", "media_w").replace("_DVR_0.TS", "_DVR_0.ts"),
+            issued.replace(Regex("""_w[0-9a-z]"""), "_wz"),
+            fromAnotherConcert,
+        )
+        names.forEach { name ->
+            assertEquals(HttpStatusCode.NotFound, client.get("$EVENT_15/$name").status, name)
+        }
+        assertTrue(requested.isEmpty(), "nothing should be fetched: $requested")
+    }
+
+    /** A player holds its playlist for as long as a concert is open, through restarts and on either machine. */
+    @Test
+    fun namesHandedOutBeforeARestartStillWork() {
+        var issued = ""
+        relayApp { issued = segmentName() }
+
+        relayApp { assertEquals("segment-bytes", client.get("$EVENT_15/$issued").bodyAsText()) }
+    }
+
+    @Test
+    fun aSourceThatPutsNoNumberInItsNamesIsServed() = relayApp {
+        val name = nameIn(client.get("$CONCERTS_RELAY_PREFIX/vod/recital/playlist.m3u8").bodyAsText())
+
+        assertEquals("part0.ts", name)
+        assertEquals("segment-bytes", client.get("$CONCERTS_RELAY_PREFIX/vod/recital/$name").bodyAsText())
+        assertEquals(HttpStatusCode.NotFound, client.get("$CONCERTS_RELAY_PREFIX/vod/recital/media_w1_0.ts").status)
     }
 
     @Test
     fun rangeRequestsArePassedThrough() = relayApp {
-        val response = client.get("$CONCERTS_RELAY_PREFIX/live/event15/media_w1_DVR_0.ts") {
+        val response = client.get("$EVENT_15/${segmentName()}") {
             header(HttpHeaders.Range, "bytes=0-3")
         }
 
@@ -164,6 +217,14 @@ class ConcertRelayTest {
         }
         block()
     }
+
+    /** The first segment's name, found as a player finds it: through both playlists. */
+    private suspend fun ApplicationTestBuilder.segmentName(): String {
+        val chunklist = nameIn(client.get("$EVENT_15/playlist.m3u8?DVR").bodyAsText())
+        return nameIn(client.get("$EVENT_15/$chunklist").bodyAsText())
+    }
+
+    private fun nameIn(playlist: String) = playlist.lines().first { it.isNotEmpty() && !it.startsWith("#") }
 
     private fun playlist(uri: String) = "#EXTM3U\n#EXT-X-VERSION:3\n$uri\n"
 }
