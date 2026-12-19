@@ -336,10 +336,6 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
                                                  selector:@selector(itemFailedToPlayToEnd:)
                                                      name:AVPlayerItemFailedToPlayToEndTimeNotification
                                                    object:nil];
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(rateDidChange:)
-                                                     name:AVPlayerRateDidChangeNotification
-                                                   object:_player];
     }
     return self;
 }
@@ -385,15 +381,6 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     if (notification.object == self.player.currentItem) self.itemGaveUp = YES;
 }
 
-// The system's own play buttons, such as the one in the Picture in Picture window,
-// start the AVPlayer without calling -play. On an item it has given up on, that
-// leaves it waiting for ever.
-- (void)rateDidChange:(NSNotification *)notification {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (self.player.rate > 0 && [self hasGivenUp]) [self play];
-    });
-}
-
 - (void)reloadItem {
     CMTime position = self.player.currentTime;
     if (self.sourcePlaylist) {
@@ -412,6 +399,25 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 - (void)play {
     if ([self hasGivenUp]) [self reloadItem];
     [self.player play];
+}
+
+- (void)reloadWithLadder:(NSString *)playlist {
+    if (playlist) self.sourcePlaylist = playlist;
+    [self reloadItem];
+    [self.player play];
+}
+
+- (double)loadProgress {
+    AVPlayerItem *item = self.player.currentItem;
+    double progress = 0;
+    for (AVPlayerItemAccessLogEvent *event in item.accessLog.events) {
+        if (event.numberOfBytesTransferred > 0) progress += event.numberOfBytesTransferred;
+    }
+    for (NSValue *value in item.loadedTimeRanges) {
+        double seconds = CMTimeGetSeconds(value.CMTimeRangeValue.duration);
+        if (isfinite(seconds)) progress += seconds;
+    }
+    return progress;
 }
 - (void)pause { [self.player pause]; }
 - (float)rate { return [self.player rate]; }
@@ -455,6 +461,7 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     return item ? item.duration : kCMTimeInvalid;
 }
 
+- (CMTime)currentTime { return self.player.currentTime; }
 - (void)seekToTime:(CMTime)time { [self.player seekToTime:time]; }
 
 - (id)addPeriodicTimeObserverForInterval:(CMTime)interval
