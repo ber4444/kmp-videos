@@ -252,7 +252,9 @@ internal actual fun PlatformPlayerScreen(
                     indicatedBitrate = bridge.indicatedBitRate(),
                     bufferedAheadSeconds = bridge.secondsBufferedAhead(),
                 )
-                if (slowLink.update(sample, renditions)) {
+                // The background's audio-only item plays sound only by design, not for a
+                // slow link, and would leave "sound only" up for a moment on return.
+                if (!bridge.isAudioOnly() && slowLink.update(sample, renditions)) {
                     println(
                         "player: stalled with ${sample.bufferedAheadSeconds}s buffered ahead " +
                             "on ${sample.indicatedBitrate.toLong()} bps; playing from the buffer",
