@@ -16,18 +16,16 @@ internal val LADDER_WAIT = 5.seconds
  * The multivariant playlist the iOS player hands AVPlayer, or null when there
  * is nothing to adapt between and the plain stream URL should play instead.
  *
- * Video tiers only. With an audio-only variant in the list, AVPlayer may drop to
- * it on a poor connection and keep playing sound over a frozen picture, and a
- * 160p picture is the better floor. Android ends up in the same place:
- * ExoPlayer ignores audio-only variants in a playlist that also lists video,
- * and only its `BackgroundAudioPolicy` switches to the audio tier, by swapping
- * the item. iOS has no such switch yet.
+ * The audio-only tier has to be in the list. When a segment arrives slower than
+ * it plays, AVPlayer drops that variant for a while and tries another. On a
+ * 400 kbps link, which barely carries 160p, a ladder of video tiers alone ran out
+ * of variants that way: playback froze on 720p, retrying one segment, until the
+ * link recovered. With the audio tier it keeps the sound going and returns to
+ * video by itself. Android has no such floor: ExoPlayer ignores audio-only
+ * variants in a playlist that also lists video.
  *
  * Lives in common code, not `iosMain`, so `commonTest` covers it on every
  * target, CI's included.
  */
-internal fun iosLadderPlaylist(renditions: List<ProbedRendition>): String? {
-    val video = renditions.filter { !it.isAudioOnly }
-    if (video.size < 2) return null
-    return LadderSynthesizer.synthesize(video)
-}
+internal fun iosLadderPlaylist(renditions: List<ProbedRendition>): String? =
+    if (renditions.size < 2) null else LadderSynthesizer.synthesize(renditions)

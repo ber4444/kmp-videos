@@ -27,24 +27,27 @@ class IosLadderPlaylistTest {
     private val audio = rendition(RenditionTier.AUDIO, 51_000, 0, 0)
 
     @Test
-    fun theLadderListsEveryVideoTierWithItsAbsoluteChunklist() {
-        val playlist = assertNotNull(iosLadderPlaylist(listOf(p720, p360, p160, audio)))
+    fun theLadderListsEveryTierWithItsAbsoluteChunklist() {
+        val tiers = listOf(p720, p360, p160, audio)
+        val playlist = assertNotNull(iosLadderPlaylist(tiers))
 
         assertTrue(playlist.startsWith("#EXTM3U"))
-        listOf(p720, p360, p160).forEach { assertTrue(it.chunklistUri in playlist, it.chunklistUri) }
-        assertEquals(3, playlist.lines().count { it.startsWith("#EXT-X-STREAM-INF") })
+        tiers.forEach { assertTrue(it.chunklistUri in playlist, it.chunklistUri) }
+        assertEquals(4, playlist.lines().count { it.startsWith("#EXT-X-STREAM-INF") })
     }
 
     @Test
-    fun theAudioOnlyTierIsLeftOutSoAvPlayerNeverDropsThePicture() {
-        val playlist = assertNotNull(iosLadderPlaylist(listOf(p720, p360, p160, audio)))
+    fun theAudioOnlyTierIsTheLowestRungSoASlowLinkKeepsTheSound() {
+        val streams = assertNotNull(iosLadderPlaylist(listOf(audio, p720, p360, p160)))
+            .lines().filter { it.startsWith("#EXT-X-STREAM-INF") }
 
-        assertFalse(audio.chunklistUri in playlist)
+        assertTrue("CODECS=\"mp4a.40.2\"" in streams.last(), streams.last())
+        assertFalse("RESOLUTION" in streams.last(), streams.last())
     }
 
     @Test
-    fun aSingleVideoTierHasNothingToAdaptBetween() {
-        assertNull(iosLadderPlaylist(listOf(p720, audio)))
+    fun oneTierAloneHasNothingToAdaptBetween() {
+        assertNull(iosLadderPlaylist(listOf(p720)))
         assertNull(iosLadderPlaylist(emptyList()))
     }
 }
