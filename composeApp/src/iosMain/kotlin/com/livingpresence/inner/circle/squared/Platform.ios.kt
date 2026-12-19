@@ -69,8 +69,11 @@ import platform.CoreMedia.CMTime
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.Foundation.NSError
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
 import platform.darwin.NSObject
+import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIView
 import platform.UIKit.UIImageView
 import platform.UIKit.UIImage
@@ -459,9 +462,9 @@ internal actual fun PlatformPlayerScreen(
  * [configureBackgroundAudio]) and an `UIBackgroundModes: audio` Info.plist entry
  * are prerequisites for PiP to engage at all; both are already in place.
  *
- * **The Simulator does not implement Picture in Picture.** `isPictureInPictureSupported()`
- * still answers true there, so this returns a controller that will never produce a
- * PiP window — which is why this feature can only be judged on a device, and why
+ * **Test it on an iPad Simulator, or a device.** The iPad (A16) one, on iOS 26.5, opens
+ * the window; the iPhone ones say Picture in Picture isn't supported and get null here.
+ * Older iPhone Simulators said it was and then never opened a window, which is why
  * [PipStartFailureLogger] exists rather than leaving a silent no-op.
  */
 @Composable
@@ -472,12 +475,25 @@ private fun rememberPipController(layer: AVPlayerLayer): AVPictureInPictureContr
     // The controller holds its delegate *weakly*, so the logger has to be
     // retained alongside it — remembered on the same key, released together.
     val delegate = remember(layer) { PipStartFailureLogger() }
-    return remember(layer, delegate) {
+    val controller = remember(layer, delegate) {
         AVPictureInPictureController(playerLayer = layer).apply {
             canStartPictureInPictureAutomaticallyFromInline = true
             setDelegate(delegate)
         }
     }
+    // iOS opens the window by itself on the way out, but doesn't close it on the way
+    // back: the viewer returned to an empty player with the concert still in a corner.
+    DisposableEffect(controller) {
+        val observer = NSNotificationCenter.defaultCenter.addObserverForName(
+            name = UIApplicationDidBecomeActiveNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ ->
+            if (controller.isPictureInPictureActive()) controller.stopPictureInPicture()
+        }
+        onDispose { NSNotificationCenter.defaultCenter.removeObserver(observer) }
+    }
+    return controller
 }
 
 /**
