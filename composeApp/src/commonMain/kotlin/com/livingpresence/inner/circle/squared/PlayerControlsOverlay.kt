@@ -42,11 +42,13 @@ internal fun PlayerControlsOverlay(
     val density = LocalDensity.current
     val thumbRadiusPx = with(density) { 10.dp.toPx() } // SliderThumbRadius
 
-    Box(modifier = modifier) {
+    // A Column, not a Box with a bar at each end: in Android XR's Orbiter the overlay is only
+    // as tall as its two bars, and a Box drew the bottom bar's scrim over Close when it was
+    // too short for both. Over a full-screen video the two bars sit at the edges either way.
+    Column(modifier = modifier, verticalArrangement = Arrangement.SpaceBetween) {
         // Top Bar
         Row(
             modifier = Modifier
-                .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .onGloballyPositioned { onTopBarBottomChanged(it.boundsInWindow().bottom) }
                 .background(Color.Black.copy(alpha = 0.55f))
@@ -73,7 +75,6 @@ internal fun PlayerControlsOverlay(
         // Bottom Controls
         Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .onGloballyPositioned {
                     onBottomBarTopChanged(it.boundsInWindow().top)

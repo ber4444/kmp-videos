@@ -536,7 +536,7 @@ private fun ExoPlayerScreen(
             controls = {
                 controlsOverlay(
                     Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
                         .onGloballyPositioned { coords ->
                             controlsBoxRootX = coords.positionInRoot().x
                             controlsBoxWidthPx = coords.size.width.toFloat()
