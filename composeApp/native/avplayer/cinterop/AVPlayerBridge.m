@@ -343,6 +343,10 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     self = [super init];
     if (self) {
         _player = [[AVPlayer alloc] init];
+        // Left to the system, the sound stops as the app goes to the background on iOS 27:
+        // it pauses a player with video after a second, and nothing starts it again. iOS 26
+        // let it play on. That pause would come before the swap to the audio-only rendition.
+        _player.audiovisualBackgroundPlaybackPolicy = AVPlayerAudiovisualBackgroundPlaybackPolicyContinuesIfPossible;
         _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
         _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
         _positionBeforeLiveReload = kCMTimeInvalid;

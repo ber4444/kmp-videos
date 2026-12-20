@@ -271,7 +271,10 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   (or the live edge, as above), and coming back reloads a freshly resolved ladder.
   AVPlayer doesn't pick the ladder's audio-only tier by itself just because nobody
   watches. While audio only, `play` and `reloadWithLadder` reload the audio item, so the
-  give-up recovery keeps working.
+  give-up recovery keeps working. The sound lasts until the swap only because the bridge sets
+  `audiovisualBackgroundPlaybackPolicy` to `continuesIfPossible`: with the default, iOS 27
+  pauses a player with video a second after the app leaves the screen, and iOS 26.5 doesn't.
+  Test background sound on both.
 - **Measure downloads with the meter, not with `rate` samples read by hand.**
   `-PplaybackMeter=true` makes a release build log what playback downloads
   (`PlaybackMeter`), and `tools/meter.sh` turns that into a rate per state. Without
