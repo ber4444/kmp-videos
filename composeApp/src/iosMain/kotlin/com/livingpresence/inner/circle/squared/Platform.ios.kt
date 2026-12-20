@@ -186,6 +186,9 @@ internal actual fun PlatformPlayerScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { recovery.viewerReturned() }
     var positionMs by remember(url) { mutableStateOf(0L) }
     var durationMs by remember(url) { mutableStateOf(0L) }
+    // A recording has no length either until it has loaded, so that alone isn't live (#212).
+    val liveLabel = remember(url) { LiveLabel() }
+    var isLive by remember(url) { mutableStateOf(false) }
     var scrubFraction by remember(url) { mutableStateOf(0f) }
     var isScrubbing by remember(url) { mutableStateOf(false) }
     var showVideoControls by remember(url) { mutableStateOf(true) }
@@ -256,6 +259,11 @@ internal actual fun PlatformPlayerScreen(
                 // AVPlayer pauses itself when it gives up, but the viewer didn't.
                 val recovering = recovery.state == RecoveryState.RECONNECTING
                 isWaiting = recovering || bridge.isWaitingToPlay()
+                liveLabel.look(
+                    itemReady = bridge.isReadyToPlay(),
+                    indefiniteDuration = bridge.hasIndefiniteDuration(),
+                )
+                isLive = liveLabel.isLive
                 isPlaying = recovering || bridge.rate() > 0f
 
                 val sample = PlayerSample(
@@ -464,7 +472,7 @@ internal actual fun PlatformPlayerScreen(
                             isPlaying = isPlaying,
                             durationMs = durationMs,
                             positionMs = positionMs,
-                            isLive = durationMs == 0L, // approximate
+                            isLive = isLive,
                             isSeekable = durationMs > 0L,
                             isScrubbing = isScrubbing,
                             sliderFraction = scrubFraction,

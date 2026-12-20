@@ -409,6 +409,16 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     return last ? CMTimeGetSeconds(CMTimeRangeGetEnd(last.CMTimeRangeValue)) : NAN;
 }
 
+- (BOOL)isReadyToPlay {
+    AVPlayerItem *item = self.player.currentItem;
+    return item != nil && item.status == AVPlayerItemStatusReadyToPlay;
+}
+
+- (BOOL)hasIndefiniteDuration {
+    AVPlayerItem *item = self.player.currentItem;
+    return item != nil && CMTIME_IS_INDEFINITE(item.duration);
+}
+
 - (void)settleReload {
     if (!CMTIME_IS_VALID(self.positionBeforeLiveReload)) return;
     AVPlayerItem *item = self.player.currentItem;
