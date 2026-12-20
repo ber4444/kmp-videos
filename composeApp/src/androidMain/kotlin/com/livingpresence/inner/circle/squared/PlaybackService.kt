@@ -82,6 +82,8 @@ internal class PlaybackService : MediaLibraryService() {
                 .setViewportSizeToPhysicalDisplaySize(/* orientationMayChange = */ true)
                 .build(),
         )
+        // A lost connection doesn't end playback: the player waits for it to come back.
+        val lostLinkPolicy = LostLinkPolicy()
         val player = ExoPlayer.Builder(this)
             // A custom RenderersFactory taps decoded PCM (via a TeeAudioProcessor)
             // without touching playback, and leaves the built-in text renderer
@@ -110,9 +112,13 @@ internal class PlaybackService : MediaLibraryService() {
                         // falling back to HTTP, with data: scheme support for the
                         // synthesized-ladder multivariant playlist.
                         playbackDataSourceFactory(),
-                    ),
+                    )
+                    .setLoadErrorHandlingPolicy(lostLinkPolicy),
             )
             .build()
+        lostLinkPolicy.follow(player)
+        // After an outage, someone who was watching live goes back to live.
+        player.keepLive()
 
         val sessionActivityIntent = packageManager.getLaunchIntentForPackage(packageName)
             ?.let { intent ->

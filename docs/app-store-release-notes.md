@@ -29,7 +29,7 @@ hand-editing `Info.plist` survives exactly until the next build.
 |---|---|---|---|
 | `ITSAppUsesNonExemptEncryption` | `project.yml` → `info.properties` | `false` | See below |
 | `PrivacyInfo.xcprivacy` | `iosApp/ics_ios/` | declares `NSUserDefaults` | See below |
-| `CFBundleShortVersionString` | `project.yml` → `MARKETING_VERSION` | `8.1.4`, overridden in CI | The public version number, shared with Android. `app-release.yml` passes the release tag's version (`tools/release/app_version.py`); the value in `project.yml` is only the local default |
+| `CFBundleShortVersionString` | `project.yml` → `MARKETING_VERSION` | `8.1.4`, overridden in CI | The public version number, shared with Android. `app-release.yml` passes the release tag's version (`tools/release/app_version.py`); the value in `project.yml` is only the local default. Each release tag is a new version, so an approved version's closed train (ITMS-90062/90186) never blocks the next weekly upload |
 | `CFBundleVersion` | `project.yml` → `CURRENT_PROJECT_VERSION` | `3`, overridden in CI | Must be higher than the last build ASC accepted. `ios-testflight.yml` asks ASC for the highest build number and passes +1 to xcodebuild; the value in `project.yml` is only the floor for local archives |
 | `PRODUCT_BUNDLE_IDENTIFIER` | `project.yml` | `com.livingpresence.inner.circle.squared` | Must equal the ASC record and `ios-testflight.yml`'s `BUNDLE_ID` |
 | `TARGETED_DEVICE_FAMILY` | `project.yml` | `1,2` — iPhone **and iPad** | A decision; see below |

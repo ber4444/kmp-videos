@@ -18,11 +18,16 @@ import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /** The public concert list, in the plain-text format `ExtraVideoCatalog` parses. */
 const val CONCERTS_MANIFEST_PATH = "/v1/concerts/manifest.txt"
@@ -43,11 +48,17 @@ data class Concert(val sourceUrl: String, val title: String)
  *
  * A failed refresh keeps serving the last good list, so a manifest host outage
  * does not empty the gallery.
+ *
+ * A listed concert whose playlist the source answers with `404` is left out,
+ * because its recording is gone and it would only fail to play. Any other answer,
+ * or none within [probeTimeout], keeps it, so a short outage of the stream server
+ * does not empty the gallery either.
  */
 class ConcertCatalog(
     private val httpClient: HttpClient,
     private val manifestUrl: String,
     private val ttl: Duration = 5.minutes,
+    private val probeTimeout: Duration = 5.seconds,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val mutex = Mutex()
@@ -70,8 +81,18 @@ class ConcertCatalog(
         if (!isConfigured) return null
         val response = runCatching { httpClient.get(manifestUrl) }.getOrNull() ?: return null
         if (!response.status.isSuccess()) return null
-        return parse(response.bodyAsText())
+        return parse(response.bodyAsText()).withoutMissingRecordings()
     }
+
+    private suspend fun List<Concert>.withoutMissingRecordings(): List<Concert> = coroutineScope {
+        map { concert -> async { concert.takeUnless { isGone(it) } } }.awaitAll().filterNotNull()
+    }
+
+    private suspend fun isGone(concert: Concert): Boolean = withTimeoutOrNull(probeTimeout) {
+        runCatching {
+            httpClient.prepareGet(concert.sourceUrl).execute { it.status == HttpStatusCode.NotFound }
+        }.getOrDefault(false)
+    } ?: false
 
     companion object {
         /** One concert per line, URL first with an optional title; `#` lines are comments. */
@@ -94,10 +115,25 @@ class ConcertCatalog(
  * (`live/event15_360p`, …), because the apps build the adaptive ladder and the
  * caption audio track from those. Any other listed playlist admits only its own
  * folder. Nothing outside the listed folders is fetched.
+ *
+ * Inside a folder, only the listed playlist and the names [links] has signed are
+ * admitted. A stream that isn't numbered may come from a server that puts no
+ * number in its names, so there a name without one is admitted too.
  */
-internal class RelayRoutes(concerts: List<Concert>) {
+internal class RelayRoutes(concerts: List<Concert>, private val links: RelayLinks) {
 
-    private class Route(val origin: String, val folder: Regex, val relayPath: String)
+    /** Where a relay request leads, and the listed [stream] it belongs to. */
+    data class Source(val url: String, val stream: String)
+
+    private class Route(
+        val origin: String,
+        val folder: Regex,
+        val relayPath: String,
+        val stream: String,
+        val isNumbered: Boolean,
+    ) {
+        val playlist = relayPath.substringBefore('?').substringAfterLast('/')
+    }
 
     private val routes: List<Route> = concerts.mapNotNull(::routeFor)
         .distinctBy { it.folder.pattern }
@@ -109,14 +145,22 @@ internal class RelayRoutes(concerts: List<Concert>) {
         return "$base$CONCERTS_RELAY_PREFIX/${route.relayPath}"
     }
 
-    /** The source URL behind a relay request, or null when the path is not one the list admits. */
-    fun sourceUrl(segments: List<String>, query: String): String? {
+    /** What is behind a relay request, or null when the path is not one the list admits. */
+    fun source(segments: List<String>, query: String): Source? {
         if (segments.size < 2 || segments.any { !SAFE_SEGMENT.matches(it) || it == "." || it == ".." }) return null
         if (!SAFE_QUERY.matches(query)) return null
         val folder = segments.dropLast(1).joinToString("/")
         val route = routes.firstOrNull { it.folder.matches(folder) } ?: return null
-        val path = segments.joinToString("/")
-        return "${route.origin}/$path" + if (query.isEmpty()) "" else "?$query"
+        val name = segments.last()
+        val sourceName = when {
+            name == route.playlist -> name
+            links.isNumbered(name) -> links.original(name, route.stream)
+            else -> name.takeUnless { route.isNumbered }
+        } ?: return null
+        return Source(
+            url = "${route.origin}/$folder/$sourceName" + if (query.isEmpty()) "" else "?$query",
+            stream = route.stream,
+        )
     }
 
     /** Every source origin, so a playlist that names one absolutely can be rewritten. */
@@ -128,11 +172,16 @@ internal class RelayRoutes(concerts: List<Concert>) {
         val authority = uri.rawAuthority ?: return null
         val path = uri.rawPath?.removePrefix("/")?.takeIf { it.contains('/') } ?: return null
         val folder = path.substringBeforeLast('/')
-        val folderPattern = NUMBERED_FOLDER.matchEntire(folder)
-            ?.let { Regex(Regex.escape(folder) + "(_[A-Za-z0-9]+)?") }
-            ?: Regex(Regex.escape(folder))
+        val isNumbered = NUMBERED_FOLDER.matches(folder)
+        val siblings = if (isNumbered) "(_[A-Za-z0-9]+)?" else ""
         val query = uri.rawQuery?.let { "?$it" }.orEmpty()
-        return Route(origin = "$scheme://$authority", folder = folderPattern, relayPath = path + query)
+        return Route(
+            origin = "$scheme://$authority",
+            folder = Regex(Regex.escape(folder) + siblings),
+            relayPath = path + query,
+            stream = folder,
+            isNumbered = isNumbered,
+        )
     }
 
     private companion object {
@@ -146,13 +195,16 @@ internal class RelayRoutes(concerts: List<Concert>) {
  * Serves the concert list and relays the listed streams, so the apps only ever
  * talk to this service when playing a concert.
  *
- * Only the headers a player needs are passed back, and a playlist that names
- * its source absolutely is rewritten to point here.
+ * Only the headers a player needs are passed back, a playlist that names its
+ * source absolutely is rewritten to point here, and the names in it are signed
+ * (see [RelayLinks]) with a key made from [linkSecret].
  */
 class ConcertRelay(
     private val httpClient: HttpClient,
     private val catalog: ConcertCatalog,
+    linkSecret: String,
 ) {
+    private val links = RelayLinks(linkSecret)
 
     suspend fun respondManifest(call: ApplicationCall) {
         if (!catalog.isConfigured) {
@@ -163,7 +215,7 @@ class ConcertRelay(
             call.respond(HttpStatusCode.BadGateway, ErrorResponse("Could not load the concert list right now."))
             return
         }
-        val routes = RelayRoutes(concerts)
+        val routes = RelayRoutes(concerts, links)
         val base = call.publicBase()
         val body = concerts.mapNotNull { concert ->
             routes.relayUrl(concert, base)?.let { url ->
@@ -179,15 +231,15 @@ class ConcertRelay(
         // On errors too, so the web player sees the real status rather than a
         // network failure the browser substitutes for an unreadable response.
         call.allowAnyOrigin()
-        val routes = RelayRoutes(catalog.concerts().orEmpty())
-        val source = routes.sourceUrl(segments, call.request.queryString())
+        val routes = RelayRoutes(catalog.concerts().orEmpty(), links)
+        val source = routes.source(segments, call.request.queryString())
         if (source == null) {
             call.respond(HttpStatusCode.NotFound)
             return
         }
         val range = call.request.header(HttpHeaders.Range)
         val failed = runCatching {
-            httpClient.prepareGet(source) {
+            httpClient.prepareGet(source.url) {
                 range?.let { header(HttpHeaders.Range, it) }
             }.execute { upstream ->
                 if (!upstream.status.isSuccess()) {
@@ -205,7 +257,7 @@ class ConcertRelay(
                     var text = upstream.bodyAsText()
                     val relayBase = call.publicBase() + CONCERTS_RELAY_PREFIX
                     routes.origins.forEach { origin -> text = text.replace("$origin/", "$relayBase/") }
-                    call.respondText(text, type ?: MPEGURL, upstream.status)
+                    call.respondText(links.sign(text, source.stream), type ?: MPEGURL, upstream.status)
                 } else {
                     // Buffered rather than streamed: a segment is a few seconds
                     // of video, a few hundred KB, and the upstream response is

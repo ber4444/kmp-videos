@@ -81,6 +81,51 @@ class PlaybackMeterTest {
         assertEquals("none", loadedLabel(null, null, inCar = false))
     }
 
+    @Test
+    fun aWaitAfterPlayingIsAStallAndItsLengthIsTimed() {
+        val watch = StallWatch()
+        watch.playing()
+
+        assertTrue(watch.buffering(nowMs = 10_000))
+        assertFalse(watch.buffering(nowMs = 10_500), "the same stall started twice")
+        assertEquals(8_100L, watch.ended(nowMs = 18_100, restart = false))
+        assertNull(watch.ended(nowMs = 19_000, restart = false), "a stall ended twice")
+
+        assertTrue(watch.buffering(nowMs = 30_000), "a second stall on the same item")
+        assertEquals(1_700L, watch.ended(nowMs = 31_700, restart = false))
+    }
+
+    @Test
+    fun theWaitAsAnItemOpensIsNoStall() {
+        val watch = StallWatch()
+        assertFalse(watch.buffering(nowMs = 0))
+        assertNull(watch.ended(nowMs = 2_000, restart = false))
+    }
+
+    @Test
+    fun theWaitAfterASeekOrAnotherItemIsNoStallUntilItPlaysAgain() {
+        val watch = StallWatch()
+        watch.playing()
+
+        assertTrue(watch.buffering(nowMs = 10_000))
+        // A seek mid-stall ends the freeze where the seek was.
+        assertEquals(500L, watch.ended(nowMs = 10_500, restart = true))
+        assertFalse(watch.buffering(nowMs = 10_600), "the seek's own wait counted as a stall")
+
+        watch.playing()
+        assertTrue(watch.buffering(nowMs = 20_000))
+    }
+
+    @Test
+    fun aPauseEndsAStallButNotTheFactThatItPlayed() {
+        val watch = StallWatch()
+        watch.playing()
+
+        assertTrue(watch.buffering(nowMs = 10_000))
+        assertEquals(2_000L, watch.ended(nowMs = 12_000, restart = false))
+        assertTrue(watch.buffering(nowMs = 15_000), "play pressed again while it still waits")
+    }
+
     /** One test for both, in this order: [PlaybackMeter] is process-wide and has no way back to off. */
     @Test
     fun itLogsOnlyOnceTheHostTurnsItOnAndNeverAnAddress() {
@@ -93,6 +138,7 @@ class PlaybackMeterTest {
         assertTrue(lines.any { it.startsWith("car connected=false") }, "no connection line in $lines")
         assertTrue(lines.any { it.startsWith("play ready=true reason=user") }, "no play line in $lines")
         assertFalse(lines.any { "streams.example" in it || "://" in it }, "an address in $lines")
+        assertFalse(lines.any { it.startsWith("stall ") }, "the wait as the item opened logged as a stall: $lines")
     }
 
     private fun meterLinesWhilePlaying(): List<String> {

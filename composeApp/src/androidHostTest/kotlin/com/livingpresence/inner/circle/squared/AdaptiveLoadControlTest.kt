@@ -82,6 +82,19 @@ class AdaptiveLoadControlTest {
         }
     }
 
+    @Test
+    fun onALowRamDeviceTheLadderStartsAndResumesWithMedia3sDefaults() {
+        shadowOf(context.getSystemService(ActivityManager::class.java)).setIsLowRamDevice(true)
+        val ladder = Loading(LADDER_URI)
+        val toStart = DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS
+        val toResume = DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+
+        assertFalse(ladder.startsAt(bufferedMs = toStart - 1))
+        assertTrue(ladder.startsAt(bufferedMs = toStart))
+        assertFalse(ladder.resumesAt(bufferedMs = toResume - 1))
+        assertTrue(ladder.resumesAt(bufferedMs = toResume))
+    }
+
     /** One player's load control, playing a muxed video and audio stream from [uri]. */
     private inner class Loading(uri: String) {
         private val loadControl = MemoryGovernor.adaptiveLoadControl(context)
@@ -105,6 +118,9 @@ class AdaptiveLoadControlTest {
 
         fun continuesAt(bufferedMs: Int): Boolean =
             loadControl.shouldContinueLoading(parameters(bufferedMs))
+
+        fun startsAt(bufferedMs: Int): Boolean =
+            loadControl.shouldStartPlayback(parameters(bufferedMs))
 
         fun resumesAt(bufferedMs: Int): Boolean =
             loadControl.shouldStartPlayback(parameters(bufferedMs, rebuffering = true))

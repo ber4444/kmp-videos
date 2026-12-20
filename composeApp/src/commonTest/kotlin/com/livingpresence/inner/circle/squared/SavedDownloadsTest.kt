@@ -2,7 +2,9 @@ package com.livingpresence.inner.circle.squared
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class SavedDownloadsTest {
 
@@ -47,6 +49,22 @@ class SavedDownloadsTest {
         )
         assertNull(
             SavedDownloads.matching("https://other.example/live/event15/playlist.m3u8?DVR", listOf(concert)),
+        )
+    }
+
+    @Test
+    fun renditionsOfOneStreamAreTheSameStream() {
+        assertTrue(
+            SavedDownloads.sameStream(
+                "https://public.example/live/event15_360p/playlist.m3u8?DVR",
+                "https://public.example/live/event15/playlist.m3u8?DVR",
+            ),
+        )
+        assertFalse(
+            SavedDownloads.sameStream(
+                "https://public.example/live/event15_360p/playlist.m3u8?DVR",
+                "https://public.example/live/event16/playlist.m3u8?DVR",
+            ),
         )
     }
 

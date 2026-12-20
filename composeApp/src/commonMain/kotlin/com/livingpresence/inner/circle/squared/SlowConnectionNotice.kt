@@ -15,20 +15,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 /**
- * Says why the picture isn't moving on a slow link (see [SlowLinkMonitor]):
- * either AVPlayer is on the ladder's audio-only tier and only sound plays (see
- * [iosLadderPlaylist]), or it has stalled and is waiting for data. Without it, a
- * concert on such a link looks broken, with nothing but an empty or frozen frame.
+ * Says why the picture isn't moving on a slow or lost link. Without it, a concert on such
+ * a link looks broken, with nothing but an empty or frozen frame.
  *
- * iOS only. ExoPlayer never plays the audio-only tier from a ladder that also
- * lists video.
+ * On iOS (see [SlowLinkMonitor]), either AVPlayer is on the ladder's audio-only tier and
+ * only sound plays, or it has stalled and is waiting for data, or it has given up on the
+ * stream (see [GiveUpRecovery]).
+ *
+ * On Android, ExoPlayer has stalled in the same way, or it is waiting for a lost connection
+ * (`LostLinkPolicy`). It never plays the audio-only tier from a ladder that also lists video,
+ * so there is no "sound only" there.
  */
 @Composable
 internal fun SlowConnectionNotice(notice: SlowLinkNotice, modifier: Modifier = Modifier) {
-    // Cross-fades between the two messages, and keeps the words on screen while
+    // Cross-fades between the messages, and keeps the words on screen while
     // the notice fades out.
     AnimatedContent(
         targetState = notice,
@@ -39,7 +43,9 @@ internal fun SlowConnectionNotice(notice: SlowLinkNotice, modifier: Modifier = M
         Text(
             text = text,
             color = Color.White,
+            textAlign = TextAlign.Center,
             modifier = Modifier
+                .padding(horizontal = 24.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite }
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.Black.copy(alpha = 0.7f))

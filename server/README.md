@@ -234,7 +234,11 @@ unauthenticated by design.
 
 `/v1/concerts/manifest.txt` reads the list at `CONCERTS_MANIFEST_URL` (cached for
 five minutes; a failed refresh keeps the last good list) and answers in the same
-plain-text format the app's `ExtraVideoCatalog` parses. Every URL in the answer
+plain-text format the app's `ExtraVideoCatalog` parses. On each refresh it asks the
+source for every listed playlist and leaves out a concert whose playlist answers
+`404`, because its recording is gone. Any other failure, or no answer within five
+seconds, keeps the concert, so a short stream server outage doesn't empty the list.
+The line can stay in the list file; remove it there when convenient. Every URL in the answer
 points at `/v1/concerts/relay/…` on this service, built from the scheme and host
 the caller used.
 
@@ -244,6 +248,29 @@ which the apps use for adaptive quality and the caption audio track. Absolute
 URLs inside a playlist are rewritten to point here. Only `Cache-Control`,
 `Content-Range` and `Accept-Ranges` are passed back from the source. Responses
 carry `Access-Control-Allow-Origin: *` for the web build.
+
+**Playlists are gzipped** for a client that sends `Accept-Encoding: gzip`, as
+AVPlayer, ExoPlayer and browsers do. A recorded concert's playlist lists about
+2,400 nearly identical segment names, so it shrinks about 15 times (the 720p one
+of the December 13 concert: 104,313 bytes to 6,625), and a player can't start
+until it has the whole file. Playlists under 1 KB, segments and the concert list
+are sent as they are: segments are already compressed video and are served with
+range requests.
+
+**File names are signed.** Wowza puts a new random number into the names of every
+playlist it gives out (`chunklist_w1260924903_DVR.m3u8`) and never checks it, so a
+made-up name gets the same video. The relay replaces the number with a signed code
+and answers `404` to any other name. `RelayLinks` has the details. Three things
+follow from it:
+
+- The check is not access control. Concerts are public, so anyone can ask for a
+  playlist and get signed names.
+- Signed names never expire, so a concert can stay open, or be loaded again, for
+  any length of time, through restarts and deploys. The signing key is made from
+  `SONIOX_API_KEY`. Changing that key ends the names that open players hold, and
+  those viewers have to open their concert again.
+- It covers the relay only. The apps play members' videos straight from
+  `STREAM_HOST`, so this service never sees those requests.
 
 ```bash
 fly secrets set CONCERTS_MANIFEST_URL=https://gist.githubusercontent.com/…/raw/concerts.txt \
@@ -260,5 +287,9 @@ machine stays up instead of auto-stopping.
 
 Properties covered by `ConcertRelayTest`: the list never contains the source
 address, listed playlists, segments and sibling renditions are served, absolute
-playlist URLs are rewritten, range requests pass through, only listed concerts
-are served, an unset list is a `503`, and a failed refresh keeps the last list.
+playlist URLs are rewritten, long playlists are gzipped only for clients that
+ask while segments never are, range requests pass through, only listed concerts
+are served, names this service didn't hand out are refused, names from before a
+restart still work, an unset list is a `503`, a failed refresh keeps the last
+list, and a concert whose recording is gone (`404`) is left out of the list while
+any other source failure keeps it. `RelayLinksTest` covers the signing.

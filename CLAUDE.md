@@ -153,6 +153,34 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   ignores the def's `sources =`. If you call a new AVPlayer method from Kotlin,
   route it through `composeApp/native/avplayer/cinterop/AVPlayerBridge.{h,m}`:
   cinterop doesn't merge AVPlayer's category methods.
+- **AVPlayer doesn't survive a dropout of some 20 seconds or more.** Usually it gives
+  up: it posts `AVPlayerItemFailedToPlayToEndTime`, pauses itself and never asks for
+  data again, even with the connection back. Now and then it stays waiting instead, and
+  reports nothing. Neither play nor a seek revives the item. Only a new one does, which
+  `GiveUpRecovery` loads once the stream answers again, as does `AVPlayerBridge.play`
+  after a give-up. Code that reads the rate or `timeControlStatus` sees a plain pause
+  after a give-up, so check `hasGivenUp` too. Test player changes with the link cut for
+  40 s, not only slowed, and with connections *refused*: on a link that merely goes
+  quiet AVPlayer often recovers by itself.
+- **On iOS a reload of a live event goes back to the live edge, unless the viewer had gone
+  back or paused.** `LiveEdgeKeeper` decides, for every reload `AVPlayerBridge` makes.
+  AVPlayer gives a live stream no duration, so the player shows no slider, and Jump to live
+  only once the viewer is behind (below). Don't judge by the position at the reload:
+  in an outage the seekable end stands still while the buffer plays out, so every viewer
+  ends up past it. A live stream normally plays 1 to 7 s *past* the seekable end.
+- **On Android the service player waits out a lost connection instead of failing.**
+  With Media3's defaults it fails once its buffer runs out, and stays failed when the
+  connection returns. `LostLinkPolicy` retries such loads for as long as it takes, so the
+  player stays in `STATE_BUFFERING` and the service in the foreground: Android 17 won't let
+  a failed player start its sound again from the background. The screen says so meanwhile
+  (`LostLink`), and Pause works. Media3 still fails it after 10 minutes of buffering. An event
+  opened offline fails after the usual few tries, because it has no ladder until Retry resolves one,
+  and so does a refusal by the server. Test with Wi-Fi and mobile data *off* as well as
+  with a link that goes quiet: only the first made Media3 fail within 20 s.
+- **A link that is only slow says "Slow connection" on both platforms, after a 2 s stall.**
+  `SlowLinkMonitor` decides when. iOS feeds it from the player screen's 4 Hz pump, Android
+  from `PlayerState`'s 500 ms poll, and `PlayerState.linkNotice` picks what Android shows: a
+  lost connection outranks a slow one, and nothing shows before the first frame.
 - **R8**: `androidApp/proguard-rules.pro` deliberately has no blanket
   `-keep class pkg.** { *; }` rules. Libraries ship their consumer rules, and AGP
   keeps manifest components. Add a targeted rule only for a demonstrated
@@ -233,6 +261,38 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   activity inside the 5 s grace period, and a swap run from its composition went with
   it, leaving the ladder downloading video for nobody. A disposed screen counts as
   hidden, and closing the player clears the holder.
+- **On Android, judge "watching live" by `livePositionMs()`, never by the end of the window**
+  (`LiveEdge.kt`). Media3 plays a live event about 12 s before the end, so a rule of "within
+  3 s of the end" never applied, and every swap and outage left the viewer further behind.
+  `resumePositionMs` takes a live viewer back to live when the ladder returns. The way to the
+  audio keeps the position (`audioPositionMs`), because the `_aac` playlist runs about 6 s
+  behind the video's and its own live position would repeat what was just heard.
+  `Player.keepLive()` does the same after a lost connection, on the service's player, so it
+  covers the phone, a hidden screen and the car. Whether a viewer counts as live is
+  `LiveEdgeKeeper`'s rule in `commonMain`, shared with iOS (6 s, `LIVE_THRESHOLD_SECONDS`);
+  `LiveEdge.kt` keeps only what is Media3's: the live position, spotting an outage, the seek. Someone who went back or paused keeps their
+  place. A link that is only slow is left alone, as jumping ahead would cost it its buffer.
+- **A live viewer who is behind is told so, on both platforms.** `BehindLive` (`commonMain`)
+  measures as `LiveEdgeKeeper` does, from `livePositionMs()` on Android and the seekable end
+  on iOS: past 15 s behind, "45 s behind · Jump to live" shows until the viewer is back
+  within 6 s. The number moves with the edge's steps, not between them, where it would tick
+  down and jump back with every refresh of the playlist. The pill (`BehindLiveLabel`) is
+  drawn while the controls are hidden, at the bottom centre, or the top centre while
+  captions are on, and never in PiP or over an error; while the controls are up, their Jump
+  to live button says it. Android XR's controls never hide, so there only the button does.
+  Nothing jumps by itself after a slow link: the viewer decides. Don't measure the 15 s
+  from the end of the window, which Media3 keeps 12 s ahead of its live position (#224's
+  "30 to 35 s behind" was 18 to 23 s behind the live position).
+- **iOS makes the same swap from the player screen** (`Platform.ios.kt`), as there is no
+  service: 5 s after the app goes to the background, unless Picture in Picture shows the
+  video, `AVPlayerBridge.enterAudioOnly` plays the `_aac` chunklist from the same position
+  (or the live edge, as above), and coming back reloads a freshly resolved ladder.
+  AVPlayer doesn't pick the ladder's audio-only tier by itself just because nobody
+  watches. While audio only, `play` and `reloadWithLadder` reload the audio item, so the
+  give-up recovery keeps working. The sound lasts until the swap only because the bridge sets
+  `audiovisualBackgroundPlaybackPolicy` to `continuesIfPossible`: with the default, iOS 27
+  pauses a player with video a second after the app leaves the screen, and iOS 26.5 doesn't.
+  Test background sound on both.
 - **Measure downloads with the meter, not with `rate` samples read by hand.**
   `-PplaybackMeter=true` makes a release build log what playback downloads
   (`PlaybackMeter`), and `tools/meter.sh` turns that into a rate per state. Without
@@ -240,7 +300,9 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   in a burst as it starts, and on a low-RAM phone, or a build from before #162, it
   goes on loading in bursts, so the same 1.1 Mbps stream can read 0 or 6000 kbps. The
   script leaves the opening burst out, and measures from one refill to another where
-  there are refills. The meter's lines must never carry a URI.
+  there are refills. The meter also logs each stall (`stall` lines: the wait for media
+  after the item has played, not the one as it opens or after a seek), and the script
+  prints each run's stalls and frozen seconds. The meter's lines must never carry a URI.
 - Captions never run for car playback: `CarLibraryCallback` closes the caption
   stream when a car starts an item or the phone connects, and the Android player
   passes `active = false` to `rememberCaptionController` while its activity is

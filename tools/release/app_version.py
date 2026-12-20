@@ -13,7 +13,7 @@ Reads tag names on stdin, one per line, either bare (v1.2.0) or as `git ls-remot
 
 `current` prints the newest release version, `next` the one after it. With no release tag yet,
 both start from --default: 8.1.4, the version name Google Play had before tagging began (the App
-Store had 1.2), so the first tagged release is 8.2.0 on both stores. `previous` prints the newest
+Store had 1.3), so the first tagged release is 8.2.0 on both stores. `previous` prints the newest
 release version, or nothing when there is no release tag yet.
 """
 import argparse

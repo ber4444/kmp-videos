@@ -33,6 +33,10 @@ internal fun PlayerControlsOverlay(
     // untranslated spoken-language row) — see closeButtonLabel/playPauseButtonLabel
     // for why Close/Play/Pause read in it too once it's set.
     captionLanguage: String? = null,
+    // Seconds behind live while [BehindLive] says to show it, else null. Jump to live then
+    // says how far ("45 s behind · Jump to live"), and shows on a live stream with no
+    // slider too: iOS, whose live streams have no duration, has no other way back (#206).
+    behindLiveSeconds: Double? = null,
     onThumbCenterXChanged: (Float) -> Unit = {},
     onTopBarBottomChanged: (Float) -> Unit = {},
     onBottomBarTopChanged: (Float) -> Unit = {},
@@ -42,11 +46,13 @@ internal fun PlayerControlsOverlay(
     val density = LocalDensity.current
     val thumbRadiusPx = with(density) { 10.dp.toPx() } // SliderThumbRadius
 
-    Box(modifier = modifier) {
+    // A Column, not a Box with a bar at each end: in Android XR's Orbiter the overlay is only
+    // as tall as its two bars, and a Box drew the bottom bar's scrim over Close when it was
+    // too short for both. Over a full-screen video the two bars sit at the edges either way.
+    Column(modifier = modifier, verticalArrangement = Arrangement.SpaceBetween) {
         // Top Bar
         Row(
             modifier = Modifier
-                .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .onGloballyPositioned { onTopBarBottomChanged(it.boundsInWindow().bottom) }
                 .background(Color.Black.copy(alpha = 0.55f))
@@ -73,7 +79,6 @@ internal fun PlayerControlsOverlay(
         // Bottom Controls
         Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .onGloballyPositioned {
                     onBottomBarTopChanged(it.boundsInWindow().top)
@@ -150,7 +155,7 @@ internal fun PlayerControlsOverlay(
                 TextButton(onClick = onPlayPauseToggle) {
                     Text(playPauseButtonLabel(isPlaying, captionLanguage), color = Color.White)
                 }
-                if (isLive && isSeekable && durationMs > 0L) {
+                if (isLive && ((isSeekable && durationMs > 0L) || behindLiveSeconds != null)) {
                     Spacer(modifier = Modifier.width(16.dp))
                     FilledTonalButton(
                         onClick = onJumpToLive,
@@ -162,7 +167,7 @@ internal fun PlayerControlsOverlay(
                             contentColor = Color.White,
                         )
                     ) {
-                        Text("Jump to live")
+                        JumpToLiveText(behindLiveSeconds)
                     }
                 }
             }

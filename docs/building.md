@@ -92,7 +92,8 @@ Store builds run on GitHub Actions, as in compose-multiplatform-chess. Codemagic
 Merging to `main` doesn't ship anything. To release between weekly runs, run *App release* from the
 Actions tab. A scheduled run on a commit that is already tagged ships nothing. The two store
 workflows can also be run on their own: they reuse the newest tag's version, with a new build number,
-and make no tag. Each store workflow gets a build-only run (nothing uploaded) on a pull request that
+and make no tag. On iOS that upload is refused once Apple has approved that version (App Store
+Connect closes an approved version to new builds), so ship through *App release* instead. Each store workflow gets a build-only run (nothing uploaded) on a pull request that
 changes it, and *App release* plans the version on a pull request that changes it or
 `tools/release/`.
 
@@ -101,7 +102,7 @@ changes it, and *App release* plans the version on a pull request that changes i
 The user-visible version name comes from the release tags. *App release* takes the newest
 `vMAJOR.MINOR.PATCH` tag and bumps its minor part (`tools/release/app_version.py`; *Run workflow*
 offers `patch` and `major` too). Before the first tag it starts from `8.1.4`, the version Google Play
-had, so the first tagged release is `8.2.0` on both stores (the App Store's `1.2` is left behind, and
+had, so the first tagged release is `8.2.0` on both stores (the App Store's `1.3` is left behind, and
 from then on both stores show the same version). The version reaches:
 
 - **Android** `versionName`, through `-PappVersionName` (local default `appVersionName` in

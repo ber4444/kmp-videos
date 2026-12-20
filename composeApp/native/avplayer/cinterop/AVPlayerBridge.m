@@ -61,6 +61,135 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 
 @end
 
+// One preview frame, from its own short-lived player. Everything runs on the main
+// queue, and ends in -finishWithImage:error: exactly once.
+@interface ICSPreviewFrameCapture : NSObject
+- (instancetype)initWithCompletion:(PreviewFrameCallback)completion;
+- (void)startWithURL:(NSURL *)url atTime:(CMTime)time timeout:(NSTimeInterval)timeout;
+- (void)cancel;
+@end
+
+@implementation ICSPreviewFrameCapture {
+    // Nil once the capture has finished, which is how the pending timers know.
+    PreviewFrameCallback _completion;
+    AVPlayer *_player;
+    AVPlayerItemVideoOutput *_output;
+    BOOL _didSeek;
+    NSUInteger _attempts;
+    // Polls allowed after the seek: all but the first second of the timeout.
+    NSUInteger _maxAttempts;
+}
+
+- (instancetype)initWithCompletion:(PreviewFrameCallback)completion {
+    self = [super init];
+    if (self) {
+        _completion = [completion copy];
+    }
+    return self;
+}
+
+- (void)startWithURL:(NSURL *)url atTime:(CMTime)time timeout:(NSTimeInterval)timeout {
+    if (_completion == nil) return;
+    // 40 polls of 50 ms for a 3 s timeout, as before the timeout was a parameter.
+    _maxAttempts = (NSUInteger)MAX(1.0, (timeout - 1.0) / 0.05);
+
+    _output = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{
+        (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+    }];
+    AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
+    [item addOutput:_output];
+    _player = [AVPlayer playerWithPlayerItem:item];
+
+    [_player seekToTime:time
+        toleranceBefore:kCMTimeZero
+         toleranceAfter:kCMTimeZero
+      completionHandler:^(BOOL finished) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self didSeek:finished];
+        });
+    }];
+    [self poll];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self finishWithImage:nil error:[self errorWithCode:NSURLErrorTimedOut description:@"Timed out preparing the video preview."]];
+    });
+}
+
+- (void)didSeek:(BOOL)finished {
+    if (_completion == nil) return;
+    if (!finished) {
+        [self finishWithImage:nil error:[self errorWithCode:NSURLErrorUnknown description:@"AVPlayer could not seek to the preview position."]];
+        return;
+    }
+    _didSeek = YES;
+    [_player play];
+}
+
+- (void)poll {
+    if (_completion == nil) return;
+
+    AVPlayerItem *item = _player.currentItem;
+    // A rendition the server doesn't have fails here. Waiting it out would make it
+    // look like a slow link, and the caller treats those two differently.
+    if (item.status == AVPlayerItemStatusFailed) {
+        [self finishWithImage:nil error:item.error ?: [self errorWithCode:NSURLErrorUnknown description:@"AVPlayer could not play the stream."]];
+        return;
+    }
+    if (_didSeek) {
+        UIImage *image = [self newestFrameOfItem:item];
+        if (image != nil) {
+            [self finishWithImage:image error:nil];
+            return;
+        }
+        _attempts += 1;
+        if (_attempts >= _maxAttempts) {
+            [self finishWithImage:nil error:[self errorWithCode:NSURLErrorTimedOut description:@"Timed out waiting for a decoded video frame."]];
+            return;
+        }
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self poll];
+    });
+}
+
+- (UIImage *)newestFrameOfItem:(AVPlayerItem *)item {
+    CMTime itemTime = item.currentTime;
+    if (![_output hasNewPixelBufferForItemTime:itemTime]) return nil;
+    CVPixelBufferRef pixelBuffer = [_output copyPixelBufferForItemTime:itemTime itemTimeForDisplay:nil];
+    if (pixelBuffer == NULL) return nil;
+    CIImage *ciImage = [CIImage imageWithCVPixelBuffer:pixelBuffer];
+    CGImageRef cgImage = [[CIContext contextWithOptions:nil] createCGImage:ciImage fromRect:ciImage.extent];
+    CVPixelBufferRelease(pixelBuffer);
+    if (cgImage == NULL) return nil;
+    UIImage *image = [UIImage imageWithCGImage:cgImage];
+    CGImageRelease(cgImage);
+    return image;
+}
+
+- (void)cancel {
+    [self finishWithImage:nil error:[self errorWithCode:NSURLErrorCancelled description:@"The preview is no longer needed."]];
+}
+
+- (void)finishWithImage:(UIImage *)image error:(NSError *)error {
+    PreviewFrameCallback completion = _completion;
+    if (completion == nil) return;
+    _completion = nil;
+    // Pausing isn't enough: a paused player goes on filling its buffer, and the
+    // timers above keep this one alive until the timeout. On a 500 kbps link that took
+    // the bandwidth a concert needed to start with a picture (#176).
+    [_player pause];
+    [_player replaceCurrentItemWithPlayerItem:nil];
+    _player = nil;
+    _output = nil;
+    completion(image, error);
+}
+
+- (NSError *)errorWithCode:(NSInteger)code description:(NSString *)description {
+    return [NSError errorWithDomain:NSURLErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey: description}];
+}
+
+@end
+
 @interface AVPlayerBridgeView : UIView
 @property (nonatomic, strong) AVPlayerLayer *playerLayer;
 @property (nonatomic, assign) CGFloat zoomScale;
@@ -109,6 +238,20 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 // loader alive for as long as its item plays.
 @property (nonatomic, strong) ICSLadderPlaylistLoader *ladderLoader;
 @property (nonatomic, strong) dispatch_queue_t ladderLoaderQueue;
+// What is loaded, kept so that play can load it again: one or the other is set.
+@property (nonatomic, strong) NSURL *sourceURL;
+@property (nonatomic, copy) NSString *sourcePlaylist;
+// Set while the app is in the background: this plays instead, and the two above say
+// what to go back to.
+@property (nonatomic, strong) NSURL *audioOnlyURL;
+// Where playback was before a reload for the live edge, until the new item has loaded
+// and says whether the stream is still live. Invalid otherwise.
+@property (nonatomic, assign) CMTime positionBeforeLiveReload;
+// Set from whichever thread posts the notification.
+@property (atomic, assign) BOOL itemGaveUp;
+// Seeks started by -seekToTime: that AVPlayer hasn't finished. Main queue only.
+@property (nonatomic, assign) NSInteger pendingSeeks;
+@property (nonatomic, assign) CFAbsoluteTime lastSeekStart;
 @end
 
 @implementation AVPlayerBridge
@@ -127,83 +270,19 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     return error == nil;
 }
 
-+ (void)capturePreviewFrameForURL:(NSURL *)url
-                            atTime:(CMTime)time
-                        completion:(PreviewFrameCallback)completion {
++ (dispatch_block_t)capturePreviewFrameForURL:(NSURL *)url
+                                       atTime:(CMTime)time
+                                      timeout:(NSTimeInterval)timeout
+                                   completion:(PreviewFrameCallback)completion {
+    ICSPreviewFrameCapture *capture = [[ICSPreviewFrameCapture alloc] initWithCompletion:completion];
     dispatch_async(dispatch_get_main_queue(), ^{
-        AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
-        NSDictionary *settings = @{
-            (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
-        };
-        AVPlayerItemVideoOutput *output = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:settings];
-        [item addOutput:output];
-
-        AVPlayer *player = [AVPlayer playerWithPlayerItem:item];
-        CIContext *context = [CIContext contextWithOptions:nil];
-        __block BOOL didComplete = NO;
-        __block NSUInteger attempts = 0;
-        __block void (^copyFrame)(void);
-
-        void (^finish)(UIImage *, NSError *) = ^(UIImage *image, NSError *error) {
-            if (didComplete) return;
-            didComplete = YES;
-            copyFrame = nil;
-            [player pause];
-            completion(image, error);
-        };
-
-        copyFrame = ^{
-            CMTime itemTime = item.currentTime;
-            if ([output hasNewPixelBufferForItemTime:itemTime]) {
-                CVPixelBufferRef pixelBuffer = [output copyPixelBufferForItemTime:itemTime itemTimeForDisplay:nil];
-                if (pixelBuffer != NULL) {
-                    CIImage *ciImage = [CIImage imageWithCVPixelBuffer:pixelBuffer];
-                    CGImageRef cgImage = [context createCGImage:ciImage fromRect:ciImage.extent];
-                    CVPixelBufferRelease(pixelBuffer);
-                    if (cgImage != NULL) {
-                        UIImage *image = [UIImage imageWithCGImage:cgImage];
-                        CGImageRelease(cgImage);
-                        finish(image, nil);
-                        return;
-                    }
-                }
-            }
-
-            attempts += 1;
-            if (attempts >= 40) {
-                NSError *error = [NSError errorWithDomain:@"PreviewFrameEngine"
-                                                     code:1
-                                                 userInfo:@{NSLocalizedDescriptionKey: @"Timed out waiting for a decoded video frame."}];
-                finish(nil, error);
-                return;
-            }
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), copyFrame);
-        };
-
-        [player seekToTime:time
-            toleranceBefore:kCMTimeZero
-             toleranceAfter:kCMTimeZero
-          completionHandler:^(BOOL finished) {
-            if (!finished) {
-                NSError *error = [NSError errorWithDomain:@"PreviewFrameEngine"
-                                                     code:2
-                                                 userInfo:@{NSLocalizedDescriptionKey: @"AVPlayer could not seek to the preview position."}];
-                finish(nil, error);
-                return;
-            }
-            [player play];
-            copyFrame();
-        }];
-
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!didComplete) {
-                NSError *error = [NSError errorWithDomain:@"PreviewFrameEngine"
-                                                     code:3
-                                                 userInfo:@{NSLocalizedDescriptionKey: @"Timed out preparing the video preview."}];
-                finish(nil, error);
-            }
-        });
+        [capture startWithURL:url atTime:time timeout:timeout];
     });
+    return ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [capture cancel];
+        });
+    };
 }
 
 + (BOOL)decodeAudioSegment:(NSData *)data callback:(AudioSegmentCallback)callback {
@@ -264,9 +343,18 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     self = [super init];
     if (self) {
         _player = [[AVPlayer alloc] init];
+        // Left to the system, the sound stops as the app goes to the background on iOS 27:
+        // it pauses a player with video after a second, and nothing starts it again. iOS 26
+        // let it play on. That pause would come before the swap to the audio-only rendition.
+        _player.audiovisualBackgroundPlaybackPolicy = AVPlayerAudiovisualBackgroundPlaybackPolicyContinuesIfPossible;
         _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
         _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
+        _positionBeforeLiveReload = kCMTimeInvalid;
         _ladderLoaderQueue = dispatch_queue_create("apollo.ladder-playlist", DISPATCH_QUEUE_SERIAL);
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(itemFailedToPlayToEnd:)
+                                                     name:AVPlayerItemFailedToPlayToEndTimeNotification
+                                                   object:nil];
     }
     return self;
 }
@@ -280,11 +368,15 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 }
 
 - (void)loadURL:(NSURL *)url {
+    self.sourceURL = url;
+    self.sourcePlaylist = nil;
     self.ladderLoader = nil;
     [self installItem:[AVPlayerItem playerItemWithURL:url]];
 }
 
 - (void)loadMultivariantPlaylist:(NSString *)playlist {
+    self.sourcePlaylist = playlist;
+    self.sourceURL = nil;
     NSData *data = [playlist dataUsingEncoding:NSUTF8StringEncoding];
     ICSLadderPlaylistLoader *loader = [[ICSLadderPlaylistLoader alloc] initWithPlaylist:data];
     NSURLComponents *components = [[NSURLComponents alloc] init];
@@ -300,12 +392,129 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 - (void)installItem:(AVPlayerItem *)item {
     // A view laid out before the item arrives has already measured the picture.
     item.preferredMaximumResolution = self.playerView.resolutionCap;
+    self.itemGaveUp = NO;
     [self.player replaceCurrentItemWithPlayerItem:item];
 }
 
-- (void)play { [self.player play]; }
+- (void)itemFailedToPlayToEnd:(NSNotification *)notification {
+    if (notification.object == self.player.currentItem) self.itemGaveUp = YES;
+}
+
+// The end of the seekable range, or NaN unless the item has loaded and is live.
+- (double)liveEdge {
+    AVPlayerItem *item = self.player.currentItem;
+    // An item that hasn't loaded has an indefinite duration too, but no seekable range.
+    if (item == nil || !CMTIME_IS_INDEFINITE(item.duration)) return NAN;
+    NSValue *last = item.seekableTimeRanges.lastObject;
+    return last ? CMTimeGetSeconds(CMTimeRangeGetEnd(last.CMTimeRangeValue)) : NAN;
+}
+
+- (BOOL)isReadyToPlay {
+    AVPlayerItem *item = self.player.currentItem;
+    return item != nil && item.status == AVPlayerItemStatusReadyToPlay;
+}
+
+- (BOOL)hasIndefiniteDuration {
+    AVPlayerItem *item = self.player.currentItem;
+    return item != nil && CMTIME_IS_INDEFINITE(item.duration);
+}
+
+- (void)settleReload {
+    if (!CMTIME_IS_VALID(self.positionBeforeLiveReload)) return;
+    AVPlayerItem *item = self.player.currentItem;
+    if (item.status != AVPlayerItemStatusReadyToPlay) return;
+    if (CMTIME_IS_NUMERIC(item.duration)) {
+        [self.player seekToTime:self.positionBeforeLiveReload];
+    } else if (item.seekableTimeRanges.count == 0) {
+        return; // Not known yet.
+    }
+    self.positionBeforeLiveReload = kCMTimeInvalid;
+}
+
+- (void)reloadItem {
+    CMTime position = self.player.currentTime;
+    BOOL toLiveEdge = NO;
+    if (CMTIME_IS_VALID(self.positionBeforeLiveReload)) {
+        // The last reload went for the live edge and hasn't got there.
+        position = self.positionBeforeLiveReload;
+        toLiveEdge = YES;
+    } else if (self.reloadsAtLiveEdge && CMTIME_IS_NUMERIC(position)) {
+        // AVPlayer pauses itself when it gives up, but the viewer didn't.
+        BOOL paused = self.player.rate == 0 && ![self hasGivenUp];
+        toLiveEdge = self.reloadsAtLiveEdge(CMTimeGetSeconds(position), [self liveEdge], paused);
+    }
+    self.positionBeforeLiveReload = toLiveEdge ? position : kCMTimeInvalid;
+    if (self.audioOnlyURL) {
+        [self installItem:[AVPlayerItem playerItemWithURL:self.audioOnlyURL]];
+    } else if (self.sourcePlaylist) {
+        [self loadMultivariantPlaylist:self.sourcePlaylist];
+    } else if (self.sourceURL) {
+        [self loadURL:self.sourceURL];
+    }
+    // A live stream starts at its edge by itself.
+    if (toLiveEdge) return;
+    if (CMTIME_IS_NUMERIC(position) && CMTimeGetSeconds(position) > 0) [self.player seekToTime:position];
+}
+
+- (BOOL)hasGivenUp {
+    AVPlayerItem *item = self.player.currentItem;
+    return item != nil && (self.itemGaveUp || item.status == AVPlayerItemStatusFailed);
+}
+
+- (void)play {
+    if ([self hasGivenUp]) [self reloadItem];
+    [self.player play];
+}
+
+- (void)reloadWithLadder:(NSString *)playlist {
+    if (playlist) self.sourcePlaylist = playlist;
+    [self reloadItem];
+    [self.player play];
+}
+
+- (void)enterAudioOnly:(NSURL *)url {
+    // AVPlayer pauses itself when it gives up, but the viewer didn't.
+    BOOL playing = self.player.rate > 0 || [self hasGivenUp];
+    self.audioOnlyURL = url;
+    [self reloadItem];
+    if (playing) [self.player play];
+}
+
+- (void)leaveAudioOnlyWithLadder:(NSString *)playlist {
+    if (self.audioOnlyURL == nil) return;
+    BOOL playing = self.player.rate > 0 || [self hasGivenUp];
+    self.audioOnlyURL = nil;
+    if (playlist) self.sourcePlaylist = playlist;
+    [self reloadItem];
+    if (playing) [self.player play];
+}
+
+- (BOOL)isAudioOnly { return self.audioOnlyURL != nil; }
+
+- (double)loadProgress {
+    AVPlayerItem *item = self.player.currentItem;
+    double progress = 0;
+    for (AVPlayerItemAccessLogEvent *event in item.accessLog.events) {
+        if (event.numberOfBytesTransferred > 0) progress += event.numberOfBytesTransferred;
+    }
+    for (NSValue *value in item.loadedTimeRanges) {
+        double seconds = CMTimeGetSeconds(value.CMTimeRangeValue.duration);
+        if (isfinite(seconds)) progress += seconds;
+    }
+    return progress;
+}
+- (double)bytesTransferred {
+    double bytes = 0;
+    for (AVPlayerItemAccessLogEvent *event in self.player.currentItem.accessLog.events) {
+        if (event.numberOfBytesTransferred > 0) bytes += event.numberOfBytesTransferred;
+    }
+    return bytes;
+}
 - (void)pause { [self.player pause]; }
 - (float)rate { return [self.player rate]; }
+- (BOOL)isWaitingToPlay {
+    return self.player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
+}
 - (void)setMuted:(BOOL)muted { [self.player setMuted:muted]; }
 
 - (BOOL)isPlaybackActive {
@@ -343,7 +552,24 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     return item ? item.duration : kCMTimeInvalid;
 }
 
-- (void)seekToTime:(CMTime)time { [self.player seekToTime:time]; }
+- (CMTime)currentTime { return self.player.currentTime; }
+- (void)seekToTime:(CMTime)time {
+    self.pendingSeeks += 1;
+    self.lastSeekStart = CFAbsoluteTimeGetCurrent();
+    __weak AVPlayerBridge *weakSelf = self;
+    // AVPlayer calls back once per seek: finished, or not when a later seek or a new
+    // item interrupts it. Either way that seek is over.
+    [self.player seekToTime:time completionHandler:^(BOOL finished) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AVPlayerBridge *bridge = weakSelf;
+            if (bridge != nil && bridge.pendingSeeks > 0) bridge.pendingSeeks -= 1;
+        });
+    }];
+}
+
+- (BOOL)isSeeking {
+    return self.pendingSeeks > 0 && CFAbsoluteTimeGetCurrent() - self.lastSeekStart < 15.0;
+}
 
 - (id)addPeriodicTimeObserverForInterval:(CMTime)interval
                                    queue:(dispatch_queue_t)queue
@@ -368,6 +594,12 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     view.zoomScale = 1;
     view.clipsToBounds = YES;
     view.userInteractionEnabled = NO;
+    // Compose draws its black backdrop on its own canvas and leaves a hole where
+    // this view goes, so anything this view leaves transparent shows the window
+    // behind it: white in the light theme, around the picture and before its first
+    // frame (#181). The player layer has no background, so its letterbox shows
+    // this black too.
+    view.backgroundColor = UIColor.blackColor;
     [view.layer addSublayer:self.playerLayer];
     self.playerView = view;
     return view;

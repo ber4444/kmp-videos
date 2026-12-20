@@ -89,7 +89,6 @@ import kotlinx.coroutines.delay
 
 private const val APP_TAG = "InnerCircleSquared"
 private const val CONTROLS_AUTO_HIDE_MS = 3_000L
-internal const val LIVE_EDGE_THRESHOLD_MS: Long = 3_000L
 
 
 /**
@@ -167,14 +166,22 @@ internal actual fun PlatformPlayerScreen(
     // failure. Re-reading the master playlist picks up the current token.
     var reloadToken by remember(url) { mutableIntStateOf(0) }
 
+    // The [reloadToken] that [itemResult] was resolved for. The screen sets its item once
+    // per resolve, with the fresh ladder. Setting it again the moment Retry is pressed, with
+    // the old ladder, could fail on its dead `w` token before the new one arrives, and Retry
+    // would then start the recording over rather than carry on (`screenStart`).
+    var resolvedToken by remember(url) { mutableIntStateOf(0) }
+
     LaunchedEffect(url, reloadToken) {
-        itemResult = eventNumber
+        val resolved = eventNumber
             ?.let { event ->
                 runCatchingNonCancellation {
                     mediaSourceBuilder.resolveForEvent(event, ladderResolver, fallbackUrl = url)
                 }.getOrNull()
             }
             ?: LadderMediaSourceBuilder.ItemResult(url, renditions = null)
+        itemResult = resolved
+        resolvedToken = reloadToken
     }
 
     val resolvedItem = itemResult
@@ -188,7 +195,8 @@ internal actual fun PlatformPlayerScreen(
         resolvedItem = resolvedItem,
         url = url,
         eventNumber = eventNumber,
-        reloadToken = reloadToken,
+        reloadToken = resolvedToken,
+        retrying = resolvedToken != reloadToken,
         onReload = { reloadToken += 1 },
         captionsAvailable = captionsAvailable,
         onClose = onClose,
@@ -202,6 +210,8 @@ private fun ExoPlayerScreen(
     url: String,
     eventNumber: Int?,
     reloadToken: Int,
+    /** Retry was pressed, and the event is being resolved again. */
+    retrying: Boolean,
     onReload: () -> Unit,
     captionsAvailable: Boolean,
     onClose: () -> Unit,
@@ -277,19 +287,6 @@ private fun ExoPlayerScreen(
     // the control bar, so auto-hiding out from under it would close a list the viewer is
     // still reading — and it is long enough that three seconds is not enough to read it.
     var captionMenuOpen by remember(player) { mutableStateOf(false) }
-
-    val canJumpToLive by remember(state, isScrubbing, sliderFraction) {
-        derivedStateOf {
-            val duration = state.duration
-            if (!state.isLive || !state.isSeekable || duration <= 0L) {
-                false
-            } else {
-                val effectivePosition = if (isScrubbing) (duration * sliderFraction).roundToLong()
-                else state.currentPosition
-                effectivePosition < (duration - LIVE_EDGE_THRESHOLD_MS).coerceAtLeast(0L)
-            }
-        }
-    }
 
     // Keep the slider thumb tracking playback while not being dragged. Needed
     // for live streams in particular: the production Wowza nDVR window grows
@@ -406,13 +403,24 @@ private fun ExoPlayerScreen(
     BackgroundAudioPolicy(result = resolvedItem, sourceUrl = url, reloadToken = reloadToken)
 
     val playbackError = rememberErrorState(player).error
+    val linkLost by LostLink.isLost.collectAsState()
+    val linkNotice = state.linkNotice(linkLost = linkLost, hasFailed = playbackError != null)
+
+    // From the controls' button and from the behind-live label alike.
+    val jumpToLive: () -> Unit = {
+        player.seekToDefaultPosition()
+        player.play()
+        state.currentPosition = state.duration
+        sliderFraction = 1f
+        isScrubbing = false
+    }
 
     // One control surface for both layouts: drawn over the video on a flat screen,
     // and in an Orbiter under the video panel in Android XR's Full Space.
     val controlsOverlay: @Composable (Modifier) -> Unit = { modifier ->
         PlayerControlsOverlay(
             modifier = modifier,
-            isPlaying = state.isPlaying,
+            isPlaying = state.canPause,
             durationMs = state.duration,
             positionMs = state.currentPosition,
             isLive = state.isLive,
@@ -434,17 +442,13 @@ private fun ExoPlayerScreen(
                 isScrubbing = false
             },
             onPlayPauseToggle = {
-                if (state.isPlaying) player.pause() else player.play()
+                if (state.canPause) player.pause() else player.play()
             },
-            onJumpToLive = {
-                player.seekToDefaultPosition()
-                player.play()
-                state.currentPosition = state.duration
-                sliderFraction = 1f
-                isScrubbing = false
-            },
+            onJumpToLive = jumpToLive,
             onClose = closePlayer,
             captionLanguage = captionController.selected.translateTo,
+            // Android XR's controls never hide, so this button is how XR shows it.
+            behindLiveSeconds = state.behindLiveSeconds,
             onThumbCenterXChanged = { thumbCenterRootX = it },
             topRightControls = {
                 // Android XR only: switches between Home Space and Full Space.
@@ -516,6 +520,7 @@ private fun ExoPlayerScreen(
                     if (!state.firstFrameRendered && playbackError == null) {
                         CircularProgressIndicator(color = Color.White)
                     }
+                    SlowConnectionNotice(linkNotice)
                     // The scrub preview sits on the video's bottom edge, just above the
                     // slider in the Orbiter. The Orbiter spans the panel's width from its
                     // left edge, so the thumb's x in the Orbiter is also its x here.
@@ -534,6 +539,7 @@ private fun ExoPlayerScreen(
                     if (playbackError != null) {
                         PlayerErrorOverlay(
                             error = playbackError,
+                            retrying = retrying,
                             onRetry = onReload,
                             onClose = closePlayer,
                         )
@@ -543,7 +549,7 @@ private fun ExoPlayerScreen(
             controls = {
                 controlsOverlay(
                     Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
                         .onGloballyPositioned { coords ->
                             controlsBoxRootX = coords.positionInRoot().x
                             controlsBoxWidthPx = coords.size.width.toFloat()
@@ -641,6 +647,8 @@ private fun ExoPlayerScreen(
                     )
                 }
 
+                SlowConnectionNotice(linkNotice, modifier = Modifier.align(Alignment.Center))
+
                 AnimatedVisibility(
                     visible = showVideoControls,
                     modifier = Modifier.fillMaxSize(),
@@ -698,6 +706,16 @@ private fun ExoPlayerScreen(
                         modifier = Modifier.padding(bottom = CAPTION_EDGE_INSET_DP.dp),
                     )
                 }
+
+                // While the controls are up, their Jump to live button says it instead. PiP
+                // has no room for it and takes no taps, and the error overlay speaks for itself.
+                BehindLiveLabel(
+                    secondsBehind = state.behindLiveSeconds.takeIf {
+                        !showVideoControls && !HostBridge.inPipState.value && playbackError == null
+                    },
+                    captionsShown = captionController.enabled,
+                    onJumpToLive = jumpToLive,
+                )
             }
         }
 
@@ -705,6 +723,7 @@ private fun ExoPlayerScreen(
         if (playbackError != null) {
             PlayerErrorOverlay(
                 error = playbackError,
+                retrying = retrying,
                 onRetry = onReload,
                 onClose = closePlayer,
             )
@@ -826,6 +845,7 @@ private val PlaybackException.isLiveStreamOver: Boolean
 @Composable
 private fun PlayerErrorOverlay(
     error: PlaybackException,
+    retrying: Boolean,
     onRetry: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -860,8 +880,16 @@ private fun PlayerErrorOverlay(
             style = MaterialTheme.typography.bodySmall,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = onRetry) {
-                Text(if (liveStreamOver) "Reload" else "Retry")
+            // The overlay stays up while Retry resolves the event again: the player keeps its
+            // error until the screen sets the fresh ladder. Say so, rather than look ignored.
+            Button(onClick = onRetry, enabled = !retrying) {
+                Text(
+                    when {
+                        retrying -> "Retrying…"
+                        liveStreamOver -> "Reload"
+                        else -> "Retry"
+                    },
+                )
             }
             TextButton(onClick = onClose) { Text("Close") }
         }

@@ -15,9 +15,19 @@ internal object MemoryGovernor {
 
     /**
      * A [DefaultLoadControl] tuned to the device: low-RAM devices get tighter
-     * buffers (10–30 s, 1.5 s initial), kept even past the target buffer size;
-     * everything else uses ExoPlayer's streaming defaults. The numbers are
-     * documented tunables, not measurements.
+     * buffers (10–30 s), kept even past the target buffer size; everything else
+     * uses ExoPlayer's streaming defaults. The 10 and 30 s are documented tunables,
+     * not measurements: the smaller buffer is what saves the memory.
+     *
+     * How much has to be loaded before playback starts, and before it resumes after
+     * a stall, is Media3's default on every device (1 s and 2 s in Media3 1.11).
+     * Low-RAM devices used to wait for 1.5 s and 3 s, a second longer than any other
+     * phone after a stall (#173), though the waits cost no memory. In a low-RAM
+     * emulator run with the link cut for 20 s, the freeze came almost all from the
+     * small buffer running out, and playback resumed 1.7 s after the link returned,
+     * so this shortens only that last part. If `stall` lines from [PlaybackMeter]
+     * show repeated short stalls on a low-RAM phone, raise the rebuffer value here
+     * rather than the buffer, and say so.
      *
      * On both, "local playback" gets the streaming durations. Media3 decides what is
      * local by the scheme of the item's URI, and counts `data:` as local. The
@@ -39,8 +49,9 @@ internal object MemoryGovernor {
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 10_000,
                     /* maxBufferMs = */ 30_000,
-                    /* bufferForPlaybackMs = */ 1_500,
-                    /* bufferForPlaybackAfterRebufferMs = */ 3_000,
+                    /* bufferForPlaybackMs = */ DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                    /* bufferForPlaybackAfterRebufferMs = */
+                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
                 )
                 .setTargetBufferBytes(DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES)
                 .setPrioritizeTimeOverSizeThresholds(true)

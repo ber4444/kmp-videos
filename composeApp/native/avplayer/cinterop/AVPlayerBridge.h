@@ -31,10 +31,20 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 
 // Decodes one frame from any stream AVPlayer can play, including ordinary HLS
 // playlists (which AVAssetImageGenerator cannot thumbnail unless they expose an
-// I-frame-only rendition). The callback always runs on the main queue.
-+ (void)capturePreviewFrameForURL:(NSURL *)url
-                            atTime:(CMTime)time
-                        completion:(PreviewFrameCallback)completion;
+// I-frame-only rendition). The callback always runs on the main queue, once.
+//
+// The error is NSURLErrorTimedOut when no frame came within [timeout] seconds, which
+// on a slow link says nothing about the stream, and anything else when the stream
+// can't be played. A scrub preview is worthless a few seconds late; a gallery
+// thumbnail is worth waiting for (#185).
+//
+// Run the returned block, from any thread, once nobody wants the frame any more:
+// the capture downloads from the same link as the player. Running it after the
+// callback does nothing.
++ (dispatch_block_t)capturePreviewFrameForURL:(NSURL *)url
+                                       atTime:(CMTime)time
+                                      timeout:(NSTimeInterval)timeout
+                                   completion:(PreviewFrameCallback)completion;
 
 // Decodes one HLS "packed audio" segment — an ID3 header followed by raw ADTS
 // AAC frames, which is what the `_aac` rendition serves — into mono float PCM.
@@ -69,9 +79,57 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 - (void)loadMultivariantPlaylist:(NSString *)playlist;
 
 // Transport
+// AVPlayer gives up on an item after long enough without a connection, and neither
+// its own play nor a seek gets that item going again. Play then loads the stream
+// afresh and carries on from the same position.
 - (void)play;
 - (void)pause;
+// YES once AVPlayer has given up on the item (see -play). It has paused itself by
+// then, so the rate reads zero.
+- (BOOL)hasGivenUp;
+// Loads the stream afresh and plays on from the same position, whatever state the
+// item is in. With a ladder, the player plays that from now on, as it does after
+// -loadMultivariantPlaylist:. Without one it loads what it had.
+- (void)reloadWithLadder:(nullable NSString *)playlist;
+// Asked at every reload: YES for the live edge, NO for the position it was at, which is
+// also what happens while this is unset. Where the methods here say "the same position",
+// a live viewer gets the live edge. Called with the current position and -liveEdge, in
+// seconds, and whether the viewer has paused.
+@property (nonatomic, copy, nullable) BOOL (^reloadsAtLiveEdge)(double position, double liveEdge, BOOL paused);
+// The end of the seekable range in seconds, or NaN unless the item has loaded and is
+// live. It stands still while the connection is down.
+- (double)liveEdge;
+// YES once the current item is ready to play. Until then its duration is indefinite
+// whether the stream is live or recorded, so it says nothing about which (#212).
+- (BOOL)isReadyToPlay;
+// YES while the current item's duration is indefinite. That is a live stream only once
+// -isReadyToPlay; before that a recording reads the same.
+- (BOOL)hasIndefiniteDuration;
+// Call this regularly. A reload for the live edge finds nothing live if the event ended
+// meanwhile, and would play the recording from its start: this returns it to the old
+// position.
+- (void)settleReload;
+// While the app can't be seen, plays [url] (the `_aac` rendition's chunklist, as a
+// media playlist of its own) in place of what is loaded, from the same position, so
+// nothing but the sound is downloaded. AVPlayer won't pick the ladder's audio-only
+// tier just because nobody watches. Play and pause carry over, and -play and
+// -reloadWithLadder: reload this item while it lasts.
+- (void)enterAudioOnly:(NSURL *)url;
+// Loads what played before -enterAudioOnly: again, from the current position: the
+// ladder [playlist] if given (freshly resolved, for fresh chunklist tokens), else the
+// one it had. Does nothing unless audio only.
+- (void)leaveAudioOnlyWithLadder:(nullable NSString *)playlist;
+- (BOOL)isAudioOnly;
+// Changes whenever the item takes in data, so a stall in which it stands still is one
+// that gets nothing. Not a unit of anything.
+- (double)loadProgress;
+// Bytes the current item has downloaded so far, from its access log. Starts again
+// from zero with each new item.
+- (double)bytesTransferred;
 - (float)rate;
+// YES while the player should be playing but has no data to play, so it is frozen.
+// The rate can't tell: it keeps the requested speed through a stall.
+- (BOOL)isWaitingToPlay;
 - (void)setMuted:(BOOL)muted;
 
 // Stalls. -rate stays above zero while AVPlayer waits for data, so these read
@@ -88,7 +146,13 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 
 // Time / seeking (CMTime values)
 - (CMTime)duration;
+- (CMTime)currentTime;
 - (void)seekToTime:(CMTime)time;
+// YES from -seekToTime: until AVPlayer has finished that seek (or the newest of
+// several). Meanwhile -currentTime and the time observer can still report the
+// position from before it, which a slider must not follow. Gives up after 15 s, in
+// case AVPlayer never calls back.
+- (BOOL)isSeeking;
 
 // Periodic time observation (pass nil for queue to use the main queue).
 - (id)addPeriodicTimeObserverForInterval:(CMTime)interval
