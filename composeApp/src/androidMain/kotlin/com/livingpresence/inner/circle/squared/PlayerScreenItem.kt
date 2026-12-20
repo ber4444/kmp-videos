@@ -18,7 +18,7 @@ internal sealed interface ScreenStart {
     /** Start the item from its default position, and play. */
     data object Fresh : ScreenStart
 
-    /** Carry on at [positionMs], as [resumePositionMs] gives it: null is the live edge. */
+    /** Carry on at [positionMs], as [resumePositionMs] gives it: null is the live position. */
     data class Continue(val positionMs: Long?) : ScreenStart
 }
 

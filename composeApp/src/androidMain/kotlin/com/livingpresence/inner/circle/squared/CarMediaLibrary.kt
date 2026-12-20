@@ -649,7 +649,7 @@ internal class CarLibraryCallback(
             // The viewer may have moved on, or the car gone, while the car's item resolved.
             val current = player.nowPlaying()
             if (current.uri != now.uri || !carConnected()) return@launch
-            player.playFrom(item, resumePositionMs(current))
+            player.playFrom(item, audioPositionMs(current))
         }
     }
 
