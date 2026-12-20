@@ -406,6 +406,15 @@ private fun ExoPlayerScreen(
     val linkLost by LostLink.isLost.collectAsState()
     val linkNotice = state.linkNotice(linkLost = linkLost, hasFailed = playbackError != null)
 
+    // From the controls' button and from the behind-live label alike.
+    val jumpToLive: () -> Unit = {
+        player.seekToDefaultPosition()
+        player.play()
+        state.currentPosition = state.duration
+        sliderFraction = 1f
+        isScrubbing = false
+    }
+
     // One control surface for both layouts: drawn over the video on a flat screen,
     // and in an Orbiter under the video panel in Android XR's Full Space.
     val controlsOverlay: @Composable (Modifier) -> Unit = { modifier ->
@@ -435,15 +444,11 @@ private fun ExoPlayerScreen(
             onPlayPauseToggle = {
                 if (state.canPause) player.pause() else player.play()
             },
-            onJumpToLive = {
-                player.seekToDefaultPosition()
-                player.play()
-                state.currentPosition = state.duration
-                sliderFraction = 1f
-                isScrubbing = false
-            },
+            onJumpToLive = jumpToLive,
             onClose = closePlayer,
             captionLanguage = captionController.selected.translateTo,
+            // Android XR's controls never hide, so this button is how XR shows it.
+            behindLiveSeconds = state.behindLiveSeconds,
             onThumbCenterXChanged = { thumbCenterRootX = it },
             topRightControls = {
                 // Android XR only: switches between Home Space and Full Space.
@@ -701,6 +706,16 @@ private fun ExoPlayerScreen(
                         modifier = Modifier.padding(bottom = CAPTION_EDGE_INSET_DP.dp),
                     )
                 }
+
+                // While the controls are up, their Jump to live button says it instead. PiP
+                // has no room for it and takes no taps, and the error overlay speaks for itself.
+                BehindLiveLabel(
+                    secondsBehind = state.behindLiveSeconds.takeIf {
+                        !showVideoControls && !HostBridge.inPipState.value && playbackError == null
+                    },
+                    captionsShown = captionController.enabled,
+                    onJumpToLive = jumpToLive,
+                )
             }
         }
 

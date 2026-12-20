@@ -189,6 +189,10 @@ internal actual fun PlatformPlayerScreen(
     // A recording has no length either until it has loaded, so that alone isn't live (#212).
     val liveLabel = remember(url) { LiveLabel() }
     var isLive by remember(url) { mutableStateOf(false) }
+    // How far behind live to tell the viewer: AVPlayer gives a live stream no duration, so
+    // there is no slider, and this is the only way back to live by hand (#206).
+    val behindLive = remember(url) { BehindLive() }
+    var behindLiveSeconds by remember(url) { mutableStateOf<Double?>(null) }
     var scrubFraction by remember(url) { mutableStateOf(0f) }
     var isScrubbing by remember(url) { mutableStateOf(false) }
     var showVideoControls by remember(url) { mutableStateOf(true) }
@@ -256,6 +260,10 @@ internal actual fun PlatformPlayerScreen(
                 // already put positionMs at the target.
                 val seconds = CMTimeGetSeconds(bridge.currentTime())
                 if (seconds.isFinite() && !bridge.isSeeking()) positionMs = (seconds * 1000.0).roundToLong()
+                // Not mid-seek, for the same reason: the label would count from the old place.
+                if (!bridge.isSeeking()) {
+                    behindLiveSeconds = behindLive.look(seconds, bridge.liveEdge().takeUnless { it.isNaN() })
+                }
                 // AVPlayer pauses itself when it gives up, but the viewer didn't.
                 val recovering = recovery.state == RecoveryState.RECONNECTING
                 isWaiting = recovering || bridge.isWaitingToPlay()
@@ -442,6 +450,28 @@ internal actual fun PlatformPlayerScreen(
                 )
             }
     
+            // To the seekable end, where a live stream starts. This used to seek to `durationMs`,
+            // which is 0 for a live stream, as AVPlayer gives it no duration: the start of the
+            // window (#206). A viewer who seeks to that end stays up to 5.6 s behind it, which
+            // [LiveEdgeKeeper] counts as live, and [BehindLive] too. With no edge to go to, the
+            // end of whatever length the item has, as before.
+            val jumpToLive: () -> Unit = {
+                val edge = bridge.liveEdge()
+                if (!edge.isNaN()) {
+                    bridge.seekToTime(CMTimeMakeWithSeconds(edge, 600))
+                    liveEdgeKeeper.moved(edge, edge)
+                    positionMs = (edge * 1000.0).roundToLong() // Now, not at the next poll.
+                    behindLiveSeconds = null
+                } else if (durationMs > 0L) {
+                    bridge.seekToTime(CMTimeMakeWithSeconds(durationMs / 1000.0, 600))
+                }
+                recovery.viewerPlayed()
+                bridge.play()
+            }
+            // While AVPlayer has given up, a seek does nothing, and its notice says what is
+            // going on.
+            val shownBehindLive = behindLiveSeconds.takeIf { recovery.state == RecoveryState.IDLE }
+
             // Match Android: tapping the video only shows or hides controls.
             // Playback remains under the dedicated play/pause control.
             val tapSource = remember { MutableInteractionSource() }
@@ -498,14 +528,11 @@ internal actual fun PlatformPlayerScreen(
                                 }
                                 isPlaying = !isPlaying // Now, not at the next poll.
                             },
-                            onJumpToLive = {
-                                bridge.seekToTime(CMTimeMakeWithSeconds(durationMs / 1000.0, 600))
-                                recovery.viewerPlayed()
-                                bridge.play()
-                            },
+                            onJumpToLive = jumpToLive,
                             onThumbCenterXChanged = { thumbCenterRootX = it },
                             onClose = onClose,
                             captionLanguage = captionController.selected.translateTo,
+                            behindLiveSeconds = shownBehindLive,
                             topRightControls = {
                                 PlayerTopRightControls(
                                     captionController = captionController,
@@ -591,6 +618,15 @@ internal actual fun PlatformPlayerScreen(
                     },
                 )
             }
+
+            // Above the tap area too, so that VoiceOver finds it. While the controls are up,
+            // their Jump to live button says it instead. Picture in Picture shows only the
+            // player layer, so nothing here reaches it.
+            BehindLiveLabel(
+                secondsBehind = shownBehindLive.takeIf { !showVideoControls },
+                captionsShown = captionController.enabled,
+                onJumpToLive = jumpToLive,
+            )
     }
 }
 

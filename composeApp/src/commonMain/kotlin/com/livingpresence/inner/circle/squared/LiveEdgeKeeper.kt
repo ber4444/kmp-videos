@@ -34,8 +34,9 @@ internal fun watchingLive(
  *   tier a dropout cost, and for the swap to the audio-only tier and back. A reload used to
  *   return to the old position always. On a live event that left the viewer behind by the
  *   outage and the reload, 39 s after one 40 s cut and some 3 s more for each trip to the
- *   background, and for good: AVPlayer gives a live stream no duration, so the player shows
- *   no slider and no button to the live edge.
+ *   background, with no way back: AVPlayer gives a live stream no duration, so the player
+ *   showed no slider and no button to the live edge. ([BehindLive] now offers one once the
+ *   viewer is behind.)
  * - **Android** asks it after a lost connection, on the service's player (`keepLive`, which
  *   spots the outage), and when the ladder returns after the audio-only rendition
  *   (`resumePositionMs`, through [watchingLive]).

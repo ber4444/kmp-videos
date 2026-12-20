@@ -163,8 +163,8 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   quiet AVPlayer often recovers by itself.
 - **On iOS a reload of a live event goes back to the live edge, unless the viewer had gone
   back or paused.** `LiveEdgeKeeper` decides, for every reload `AVPlayerBridge` makes.
-  AVPlayer gives a live stream no duration, so the player shows no slider and no jump to
-  live, and whatever a reload loses stays lost. Don't judge by the position at the reload:
+  AVPlayer gives a live stream no duration, so the player shows no slider, and Jump to live
+  only once the viewer is behind (below). Don't judge by the position at the reload:
   in an outage the seekable end stands still while the buffer plays out, so every viewer
   ends up past it. A live stream normally plays 1 to 7 s *past* the seekable end.
 - **On Android the service player waits out a lost connection instead of failing.**
@@ -271,6 +271,17 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   `LiveEdgeKeeper`'s rule in `commonMain`, shared with iOS (6 s, `LIVE_THRESHOLD_SECONDS`);
   `LiveEdge.kt` keeps only what is Media3's: the live position, spotting an outage, the seek. Someone who went back or paused keeps their
   place. A link that is only slow is left alone, as jumping ahead would cost it its buffer.
+- **A live viewer who is behind is told so, on both platforms.** `BehindLive` (`commonMain`)
+  measures as `LiveEdgeKeeper` does, from `livePositionMs()` on Android and the seekable end
+  on iOS: past 15 s behind, "45 s behind · Jump to live" shows until the viewer is back
+  within 6 s. The number moves with the edge's steps, not between them, where it would tick
+  down and jump back with every refresh of the playlist. The pill (`BehindLiveLabel`) is
+  drawn while the controls are hidden, at the bottom centre, or the top centre while
+  captions are on, and never in PiP or over an error; while the controls are up, their Jump
+  to live button says it. Android XR's controls never hide, so there only the button does.
+  Nothing jumps by itself after a slow link: the viewer decides. Don't measure the 15 s
+  from the end of the window, which Media3 keeps 12 s ahead of its live position (#224's
+  "30 to 35 s behind" was 18 to 23 s behind the live position).
 - **iOS makes the same swap from the player screen** (`Platform.ios.kt`), as there is no
   service: 5 s after the app goes to the background, unless Picture in Picture shows the
   video, `AVPlayerBridge.enterAudioOnly` plays the `_aac` chunklist from the same position
