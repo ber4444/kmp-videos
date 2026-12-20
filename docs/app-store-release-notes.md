@@ -29,7 +29,7 @@ hand-editing `Info.plist` survives exactly until the next build.
 |---|---|---|---|
 | `ITSAppUsesNonExemptEncryption` | `project.yml` → `info.properties` | `false` | See below |
 | `PrivacyInfo.xcprivacy` | `iosApp/ics_ios/` | declares `NSUserDefaults` | See below |
-| `CFBundleShortVersionString` | `project.yml` → `MARKETING_VERSION` | `1.2` | The public version number; bumped by hand when a release deserves one |
+| `CFBundleShortVersionString` | `project.yml` → `MARKETING_VERSION` | `1.3` | The public version number; bumped by hand when a release deserves one, and always once a version is approved, since App Store Connect then closes its train to new uploads |
 | `CFBundleVersion` | `project.yml` → `CURRENT_PROJECT_VERSION` | `3`, overridden in CI | Must be higher than the last build ASC accepted. `codemagic.yaml` asks ASC for the highest build number and passes +1 to xcodebuild; the value in `project.yml` is only the floor for local archives |
 | `PRODUCT_BUNDLE_IDENTIFIER` | `project.yml` | `com.livingpresence.inner.circle.squared` | Must equal the ASC record and `codemagic.yaml`'s `ios_signing` |
 | `TARGETED_DEVICE_FAMILY` | `project.yml` | `1,2` — iPhone **and iPad** | A decision; see below |
