@@ -131,9 +131,14 @@ internal actual fun PlatformPlayerScreen(
     // A numbered event streamed from the network plays the synthesized ladder,
     // so its player starts empty until the ladder is resolved (see below).
     val streamsLadder = remember(url) { localFile == null && parseEventNumber(url) != null }
+    val liveEdgeKeeper = remember(url) { LiveEdgeKeeper() }
     val bridge = remember(url) {
         configureBackgroundAudio()
-        if (streamsLadder) AVPlayerBridge() else AVPlayerBridge(uRL = nsUrl)
+        val bridge = if (streamsLadder) AVPlayerBridge() else AVPlayerBridge(uRL = nsUrl)
+        bridge.setReloadsAtLiveEdge { position, liveEdge, paused ->
+            liveEdgeKeeper.returnsToLive(position, liveEdge.takeUnless { it.isNaN() }, paused)
+        }
+        bridge
     }
     val playerLayer = remember(bridge) { bridge.playerLayer!! }
     val videoZoom = remember(url) { VideoZoomState() }
@@ -228,6 +233,12 @@ internal actual fun PlatformPlayerScreen(
         // a freeze, with no way to resume.
         LaunchedEffect(bridge) {
             while (true) {
+                bridge.settleReload()
+                liveEdgeKeeper.look(
+                    position = CMTimeGetSeconds(bridge.currentTime()),
+                    liveEdge = bridge.liveEdge().takeUnless { it.isNaN() },
+                    playing = bridge.isPlaybackActive(),
+                )
                 val nowMs = clockStart.elapsedNow().inWholeMilliseconds
                 if (localFile == null) {
                     recovery.check(nowMs, scope = this)
