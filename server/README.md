@@ -249,6 +249,14 @@ URLs inside a playlist are rewritten to point here. Only `Cache-Control`,
 `Content-Range` and `Accept-Ranges` are passed back from the source. Responses
 carry `Access-Control-Allow-Origin: *` for the web build.
 
+**Playlists are gzipped** for a client that sends `Accept-Encoding: gzip`, as
+AVPlayer, ExoPlayer and browsers do. A recorded concert's playlist lists about
+2,400 nearly identical segment names, so it shrinks about 15 times (the 720p one
+of the December 13 concert: 104,313 bytes to 6,625), and a player can't start
+until it has the whole file. Playlists under 1 KB, segments and the concert list
+are sent as they are: segments are already compressed video and are served with
+range requests.
+
 **File names are signed.** Wowza puts a new random number into the names of every
 playlist it gives out (`chunklist_w1260924903_DVR.m3u8`) and never checks it, so a
 made-up name gets the same video. The relay replaces the number with a signed code
@@ -279,7 +287,8 @@ machine stays up instead of auto-stopping.
 
 Properties covered by `ConcertRelayTest`: the list never contains the source
 address, listed playlists, segments and sibling renditions are served, absolute
-playlist URLs are rewritten, range requests pass through, only listed concerts
+playlist URLs are rewritten, long playlists are gzipped only for clients that
+ask while segments never are, range requests pass through, only listed concerts
 are served, names this service didn't hand out are refused, names from before a
 restart still work, an unset list is a `503`, a failed refresh keeps the last
 list, and a concert whose recording is gone (`404`) is left out of the list while

@@ -18,6 +18,7 @@ dependencies {
     implementation(libs.ktor.server.cors)
     implementation(libs.ktor.server.status.pages)
     implementation(libs.ktor.server.call.logging)
+    implementation(libs.ktor.server.compression)
     // The server is itself a Soniox client: it holds the long-lived key and trades
     // it for the short-lived ones the apps use.
     implementation(libs.ktor.client.core)

@@ -6,6 +6,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.readRawBytes
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
@@ -16,11 +17,18 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import java.util.zip.GZIPInputStream
 
 private const val CONCERTS_URL = "https://lists.example/concerts.txt"
 private const val SOURCE = "https://media.example:443"
 private const val EVENT_15 = "$CONCERTS_RELAY_PREFIX/live/event15"
+private val LONG_PLAYLIST = buildString {
+    append("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n")
+    repeat(500) { append("#EXTINF:10.0,\npart$it.ts\n") }
+    append("#EXT-X-ENDLIST\n")
+}
 private val CHUNKLIST = Regex("""/live/event\d+(_360p)?/chunklist[A-Za-z0-9_]*\.m3u8""")
 
 class ConcertRelayTest {
@@ -48,6 +56,11 @@ class ConcertRelayTest {
                 )
                 path == "/live/event17/playlist.m3u8" -> respond(playlist("chunklist_w1_DVR.m3u8"))
                 path == "/vod/recital/playlist.m3u8" -> respond(playlist("part0.ts"))
+                // As long as a recorded concert's: one entry per segment, all alike.
+                path == "/vod/recital/chunklist.m3u8" -> respond(
+                    LONG_PLAYLIST,
+                    headers = headersOf(HttpHeaders.ContentType, "application/vnd.apple.mpegurl"),
+                )
                 // Like Wowza, which takes any number, or none, and repeats it in the names.
                 CHUNKLIST.matches(path) -> respond(
                     playlist(path.substringAfterLast('/').replace("chunklist", "media").replace(".m3u8", "_0.ts")),
@@ -163,6 +176,59 @@ class ConcertRelayTest {
         }
 
         assertEquals(HttpStatusCode.PartialContent, response.status)
+    }
+
+    @Test
+    fun aLongPlaylistIsGzippedForAClientThatAsksForIt() = relayApp {
+        val response = client.get("$CONCERTS_RELAY_PREFIX/vod/recital/chunklist.m3u8") {
+            header(HttpHeaders.AcceptEncoding, "gzip")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals("gzip", response.headers[HttpHeaders.ContentEncoding])
+        assertTrue(response.headers.getAll(HttpHeaders.Vary).orEmpty().any { "Accept-Encoding" in it })
+        assertEquals("*", response.headers[HttpHeaders.AccessControlAllowOrigin])
+        val compressed = response.readRawBytes()
+        assertTrue(compressed.size < LONG_PLAYLIST.length / 10, "gzipped to ${compressed.size} bytes")
+        assertEquals(LONG_PLAYLIST, GZIPInputStream(compressed.inputStream()).readBytes().decodeToString())
+    }
+
+    @Test
+    fun aClientThatDoesNotAskForGzipGetsThePlaylistAsBefore() = relayApp {
+        listOf(null, "identity").forEach { encoding ->
+            val response = client.get("$CONCERTS_RELAY_PREFIX/vod/recital/chunklist.m3u8") {
+                encoding?.let { header(HttpHeaders.AcceptEncoding, it) }
+            }
+
+            assertNull(response.headers[HttpHeaders.ContentEncoding], "Accept-Encoding: $encoding")
+            assertEquals(LONG_PLAYLIST, response.bodyAsText())
+        }
+    }
+
+    @Test
+    fun segmentsAndTheConcertListAreNeverGzipped() = relayApp {
+        val name = segmentName()
+        val segment = client.get("$EVENT_15/$name") { header(HttpHeaders.AcceptEncoding, "gzip") }
+        val range = client.get("$EVENT_15/$name") {
+            header(HttpHeaders.AcceptEncoding, "gzip")
+            header(HttpHeaders.Range, "bytes=0-3")
+        }
+        val list = client.get(CONCERTS_MANIFEST_PATH) { header(HttpHeaders.AcceptEncoding, "gzip") }
+
+        assertNull(segment.headers[HttpHeaders.ContentEncoding])
+        assertEquals("segment-bytes", segment.bodyAsText())
+        assertEquals(HttpStatusCode.PartialContent, range.status)
+        assertNull(range.headers[HttpHeaders.ContentEncoding])
+        assertNull(list.headers[HttpHeaders.ContentEncoding])
+        assertTrue(list.bodyAsText().contains("Saturday concert"))
+    }
+
+    @Test
+    fun aShortPlaylistIsSentAsIs() = relayApp {
+        val response = client.get("$EVENT_15/playlist.m3u8?DVR") { header(HttpHeaders.AcceptEncoding, "gzip") }
+
+        assertNull(response.headers[HttpHeaders.ContentEncoding])
+        assertTrue(response.bodyAsText().startsWith("#EXTM3U"))
     }
 
     @Test
