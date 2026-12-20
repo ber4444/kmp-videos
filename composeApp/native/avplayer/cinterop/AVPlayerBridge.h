@@ -99,6 +99,12 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 // The end of the seekable range in seconds, or NaN unless the item has loaded and is
 // live. It stands still while the connection is down.
 - (double)liveEdge;
+// YES once the current item is ready to play. Until then its duration is indefinite
+// whether the stream is live or recorded, so it says nothing about which (#212).
+- (BOOL)isReadyToPlay;
+// YES while the current item's duration is indefinite. That is a live stream only once
+// -isReadyToPlay; before that a recording reads the same.
+- (BOOL)hasIndefiniteDuration;
 // Call this regularly. A reload for the live edge finds nothing live if the event ended
 // meanwhile, and would play the recording from its start: this returns it to the old
 // position.
