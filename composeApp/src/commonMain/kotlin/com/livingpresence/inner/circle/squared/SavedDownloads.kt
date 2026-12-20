@@ -45,10 +45,15 @@ internal object SavedDownloads {
      * downloaded is one rendition of it (`event15_360p`), so the two are matched
      * on host and stream number, not by string. Any other URL matches only itself.
      */
-    fun matching(url: String, downloads: Collection<SavedDownload>): SavedDownload? {
-        val key = streamKey(url)
-        return downloads.firstOrNull { streamKey(it.streamUrl) == key }
-    }
+    fun matching(url: String, downloads: Collection<SavedDownload>): SavedDownload? =
+        downloads.firstOrNull { sameStream(it.streamUrl, url) }
+
+    /**
+     * Whether [a] and [b] play the same stream: for numbered events, the same
+     * host and stream number, whatever rendition either names; any other URL
+     * only matches itself. Android's player finds its downloads by this too.
+     */
+    fun sameStream(a: String, b: String): Boolean = streamKey(a) == streamKey(b)
 
     private fun streamKey(url: String): String {
         val number = MediaKitConfig.eventNumberIn(url) ?: return url
