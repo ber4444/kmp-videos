@@ -91,6 +91,18 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 // item is in. With a ladder, the player plays that from now on, as it does after
 // -loadMultivariantPlaylist:. Without one it loads what it had.
 - (void)reloadWithLadder:(nullable NSString *)playlist;
+// Asked at every reload: YES for the live edge, NO for the position it was at, which is
+// also what happens while this is unset. Where the methods here say "the same position",
+// a live viewer gets the live edge. Called with the current position and -liveEdge, in
+// seconds, and whether the viewer has paused.
+@property (nonatomic, copy, nullable) BOOL (^reloadsAtLiveEdge)(double position, double liveEdge, BOOL paused);
+// The end of the seekable range in seconds, or NaN unless the item has loaded and is
+// live. It stands still while the connection is down.
+- (double)liveEdge;
+// Call this regularly. A reload for the live edge finds nothing live if the event ended
+// meanwhile, and would play the recording from its start: this returns it to the old
+// position.
+- (void)settleReload;
 // While the app can't be seen, plays [url] (the `_aac` rendition's chunklist, as a
 // media playlist of its own) in place of what is loaded, from the same position, so
 // nothing but the sound is downloaded. AVPlayer won't pick the ladder's audio-only

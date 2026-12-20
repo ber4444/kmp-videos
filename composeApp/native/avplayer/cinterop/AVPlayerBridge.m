@@ -244,6 +244,9 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 // Set while the app is in the background: this plays instead, and the two above say
 // what to go back to.
 @property (nonatomic, strong) NSURL *audioOnlyURL;
+// Where playback was before a reload for the live edge, until the new item has loaded
+// and says whether the stream is still live. Invalid otherwise.
+@property (nonatomic, assign) CMTime positionBeforeLiveReload;
 // Set from whichever thread posts the notification.
 @property (atomic, assign) BOOL itemGaveUp;
 // Seeks started by -seekToTime: that AVPlayer hasn't finished. Main queue only.
@@ -342,6 +345,7 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
         _player = [[AVPlayer alloc] init];
         _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
         _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
+        _positionBeforeLiveReload = kCMTimeInvalid;
         _ladderLoaderQueue = dispatch_queue_create("apollo.ladder-playlist", DISPATCH_QUEUE_SERIAL);
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(itemFailedToPlayToEnd:)
@@ -392,8 +396,40 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     if (notification.object == self.player.currentItem) self.itemGaveUp = YES;
 }
 
+// The end of the seekable range, or NaN unless the item has loaded and is live.
+- (double)liveEdge {
+    AVPlayerItem *item = self.player.currentItem;
+    // An item that hasn't loaded has an indefinite duration too, but no seekable range.
+    if (item == nil || !CMTIME_IS_INDEFINITE(item.duration)) return NAN;
+    NSValue *last = item.seekableTimeRanges.lastObject;
+    return last ? CMTimeGetSeconds(CMTimeRangeGetEnd(last.CMTimeRangeValue)) : NAN;
+}
+
+- (void)settleReload {
+    if (!CMTIME_IS_VALID(self.positionBeforeLiveReload)) return;
+    AVPlayerItem *item = self.player.currentItem;
+    if (item.status != AVPlayerItemStatusReadyToPlay) return;
+    if (CMTIME_IS_NUMERIC(item.duration)) {
+        [self.player seekToTime:self.positionBeforeLiveReload];
+    } else if (item.seekableTimeRanges.count == 0) {
+        return; // Not known yet.
+    }
+    self.positionBeforeLiveReload = kCMTimeInvalid;
+}
+
 - (void)reloadItem {
     CMTime position = self.player.currentTime;
+    BOOL toLiveEdge = NO;
+    if (CMTIME_IS_VALID(self.positionBeforeLiveReload)) {
+        // The last reload went for the live edge and hasn't got there.
+        position = self.positionBeforeLiveReload;
+        toLiveEdge = YES;
+    } else if (self.reloadsAtLiveEdge && CMTIME_IS_NUMERIC(position)) {
+        // AVPlayer pauses itself when it gives up, but the viewer didn't.
+        BOOL paused = self.player.rate == 0 && ![self hasGivenUp];
+        toLiveEdge = self.reloadsAtLiveEdge(CMTimeGetSeconds(position), [self liveEdge], paused);
+    }
+    self.positionBeforeLiveReload = toLiveEdge ? position : kCMTimeInvalid;
     if (self.audioOnlyURL) {
         [self installItem:[AVPlayerItem playerItemWithURL:self.audioOnlyURL]];
     } else if (self.sourcePlaylist) {
@@ -401,6 +437,8 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     } else if (self.sourceURL) {
         [self loadURL:self.sourceURL];
     }
+    // A live stream starts at its edge by itself.
+    if (toLiveEdge) return;
     if (CMTIME_IS_NUMERIC(position) && CMTimeGetSeconds(position) > 0) [self.player seekToTime:position];
 }
 

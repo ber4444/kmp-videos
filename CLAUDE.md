@@ -161,6 +161,12 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   after a give-up, so check `hasGivenUp` too. Test player changes with the link cut for
   40 s, not only slowed, and with connections *refused*: on a link that merely goes
   quiet AVPlayer often recovers by itself.
+- **On iOS a reload of a live event goes back to the live edge, unless the viewer had gone
+  back or paused.** `LiveEdgeKeeper` decides, for every reload `AVPlayerBridge` makes.
+  AVPlayer gives a live stream no duration, so the player shows no slider and no jump to
+  live, and whatever a reload loses stays lost. Don't judge by the position at the reload:
+  in an outage the seekable end stands still while the buffer plays out, so every viewer
+  ends up past it. A live stream normally plays 1 to 7 s *past* the seekable end.
 - **On Android the service player waits out a lost connection instead of failing.**
   With Media3's defaults it fails once its buffer runs out, and stays failed when the
   connection returns. `LostLinkPolicy` retries such loads for as long as it takes, so the
@@ -261,10 +267,11 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   place. A link that is only slow is left alone, as jumping ahead would cost it its buffer.
 - **iOS makes the same swap from the player screen** (`Platform.ios.kt`), as there is no
   service: 5 s after the app goes to the background, unless Picture in Picture shows the
-  video, `AVPlayerBridge.enterAudioOnly` plays the `_aac` chunklist from the same position,
-  and coming back reloads a freshly resolved ladder. AVPlayer doesn't pick the ladder's
-  audio-only tier by itself just because nobody watches. While audio only, `play` and
-  `reloadWithLadder` reload the audio item, so the give-up recovery keeps working.
+  video, `AVPlayerBridge.enterAudioOnly` plays the `_aac` chunklist from the same position
+  (or the live edge, as above), and coming back reloads a freshly resolved ladder.
+  AVPlayer doesn't pick the ladder's audio-only tier by itself just because nobody
+  watches. While audio only, `play` and `reloadWithLadder` reload the audio item, so the
+  give-up recovery keeps working.
 - **Measure downloads with the meter, not with `rate` samples read by hand.**
   `-PplaybackMeter=true` makes a release build log what playback downloads
   (`PlaybackMeter`), and `tools/meter.sh` turns that into a rate per state. Without
