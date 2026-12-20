@@ -93,7 +93,8 @@ internal class LostLinkPolicy : DefaultLoadErrorHandlingPolicy() {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    // Retry opens the event from scratch, ladder and all.
+                    // Retry opens the event again with a freshly resolved ladder, at the same
+                    // place when the connection failed (screenStart).
                     itemHasPlayed = false
                 }
             },

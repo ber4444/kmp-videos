@@ -166,14 +166,22 @@ internal actual fun PlatformPlayerScreen(
     // failure. Re-reading the master playlist picks up the current token.
     var reloadToken by remember(url) { mutableIntStateOf(0) }
 
+    // The [reloadToken] that [itemResult] was resolved for. The screen sets its item once
+    // per resolve, with the fresh ladder. Setting it again the moment Retry is pressed, with
+    // the old ladder, could fail on its dead `w` token before the new one arrives, and Retry
+    // would then start the recording over rather than carry on (`screenStart`).
+    var resolvedToken by remember(url) { mutableIntStateOf(0) }
+
     LaunchedEffect(url, reloadToken) {
-        itemResult = eventNumber
+        val resolved = eventNumber
             ?.let { event ->
                 runCatchingNonCancellation {
                     mediaSourceBuilder.resolveForEvent(event, ladderResolver, fallbackUrl = url)
                 }.getOrNull()
             }
             ?: LadderMediaSourceBuilder.ItemResult(url, renditions = null)
+        itemResult = resolved
+        resolvedToken = reloadToken
     }
 
     val resolvedItem = itemResult
@@ -187,7 +195,8 @@ internal actual fun PlatformPlayerScreen(
         resolvedItem = resolvedItem,
         url = url,
         eventNumber = eventNumber,
-        reloadToken = reloadToken,
+        reloadToken = resolvedToken,
+        retrying = resolvedToken != reloadToken,
         onReload = { reloadToken += 1 },
         captionsAvailable = captionsAvailable,
         onClose = onClose,
@@ -201,6 +210,8 @@ private fun ExoPlayerScreen(
     url: String,
     eventNumber: Int?,
     reloadToken: Int,
+    /** Retry was pressed, and the event is being resolved again. */
+    retrying: Boolean,
     onReload: () -> Unit,
     captionsAvailable: Boolean,
     onClose: () -> Unit,
@@ -527,6 +538,7 @@ private fun ExoPlayerScreen(
                     if (playbackError != null) {
                         PlayerErrorOverlay(
                             error = playbackError,
+                            retrying = retrying,
                             onRetry = onReload,
                             onClose = closePlayer,
                         )
@@ -700,6 +712,7 @@ private fun ExoPlayerScreen(
         if (playbackError != null) {
             PlayerErrorOverlay(
                 error = playbackError,
+                retrying = retrying,
                 onRetry = onReload,
                 onClose = closePlayer,
             )
@@ -821,6 +834,7 @@ private val PlaybackException.isLiveStreamOver: Boolean
 @Composable
 private fun PlayerErrorOverlay(
     error: PlaybackException,
+    retrying: Boolean,
     onRetry: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -855,8 +869,16 @@ private fun PlayerErrorOverlay(
             style = MaterialTheme.typography.bodySmall,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = onRetry) {
-                Text(if (liveStreamOver) "Reload" else "Retry")
+            // The overlay stays up while Retry resolves the event again: the player keeps its
+            // error until the screen sets the fresh ladder. Say so, rather than look ignored.
+            Button(onClick = onRetry, enabled = !retrying) {
+                Text(
+                    when {
+                        retrying -> "Retrying…"
+                        liveStreamOver -> "Reload"
+                        else -> "Retry"
+                    },
+                )
             }
             TextButton(onClick = onClose) { Text("Close") }
         }

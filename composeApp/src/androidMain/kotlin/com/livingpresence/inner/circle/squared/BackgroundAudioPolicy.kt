@@ -7,6 +7,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -120,6 +121,8 @@ internal data class NowPlaying(
     /** Where live playback starts, as [Player.livePositionMs] gives it. */
     val livePositionMs: Long = C.TIME_UNSET,
     val playWhenReady: Boolean = true,
+    /** The [PlaybackException.errorCode] the player failed with, or null while it hasn't. */
+    val errorCode: Int? = null,
 )
 
 internal fun Player.nowPlaying(): NowPlaying {
@@ -133,6 +136,7 @@ internal fun Player.nowPlaying(): NowPlaying {
         isLive = isCurrentMediaItemLive,
         livePositionMs = livePositionMs(),
         playWhenReady = playWhenReady,
+        errorCode = playerError?.errorCode,
     )
 }
 
