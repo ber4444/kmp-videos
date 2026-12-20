@@ -33,6 +33,10 @@ internal fun PlayerControlsOverlay(
     // untranslated spoken-language row) — see closeButtonLabel/playPauseButtonLabel
     // for why Close/Play/Pause read in it too once it's set.
     captionLanguage: String? = null,
+    // Seconds behind live while [BehindLive] says to show it, else null. Jump to live then
+    // says how far ("45 s behind · Jump to live"), and shows on a live stream with no
+    // slider too: iOS, whose live streams have no duration, has no other way back (#206).
+    behindLiveSeconds: Double? = null,
     onThumbCenterXChanged: (Float) -> Unit = {},
     onTopBarBottomChanged: (Float) -> Unit = {},
     onBottomBarTopChanged: (Float) -> Unit = {},
@@ -151,7 +155,7 @@ internal fun PlayerControlsOverlay(
                 TextButton(onClick = onPlayPauseToggle) {
                     Text(playPauseButtonLabel(isPlaying, captionLanguage), color = Color.White)
                 }
-                if (isLive && isSeekable && durationMs > 0L) {
+                if (isLive && ((isSeekable && durationMs > 0L) || behindLiveSeconds != null)) {
                     Spacer(modifier = Modifier.width(16.dp))
                     FilledTonalButton(
                         onClick = onJumpToLive,
@@ -163,7 +167,7 @@ internal fun PlayerControlsOverlay(
                             contentColor = Color.White,
                         )
                     ) {
-                        Text("Jump to live")
+                        JumpToLiveText(behindLiveSeconds)
                     }
                 }
             }

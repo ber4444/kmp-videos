@@ -57,6 +57,25 @@ internal class PlayerState {
 
     var resizeMode by mutableStateOf(ResizeMode.FIT)
 
+    private val behindLive = BehindLive()
+
+    /**
+     * Seconds behind live to tell the viewer, or null. [BehindLive] decides, from the
+     * position and the live position ([livePositionMs]), the edge Jump to live goes to.
+     */
+    var behindLiveSeconds by mutableStateOf<Double?>(null)
+        private set
+
+    /**
+     * Takes one look at [player] for [BehindLive], which the caller repeats every half
+     * second or so. Polled, because playback moves on between events and the live position
+     * moves with each refresh of the playlist.
+     */
+    internal fun followBehindLive(player: Player) {
+        val live = player.livePositionMs().takeUnless { it == C.TIME_UNSET }?.asSeconds()
+        behindLiveSeconds = behindLive.look(player.currentPosition.asSeconds(), live)
+    }
+
     private val slowLink = SlowLinkMonitor()
 
     /** What [slowLink] says about the last look at the player. [linkNotice] is what to show. */
@@ -129,9 +148,10 @@ internal class PlayerState {
 
 /**
  * Remembers a [PlayerState] bound to [player] for the composition's lifetime,
- * polling position and [SlowLinkMonitor] every [pollIntervalMs] (the listener is push-based
- * for everything *except* smooth position updates and how long a stall lasts, which need
- * polling). [clock] is in milliseconds, from any starting point.
+ * polling position, [SlowLinkMonitor] and [BehindLive] every [pollIntervalMs] (the listener
+ * is push-based for everything *except* smooth position updates, how long a stall lasts and
+ * how far behind live playback is, which need polling). [clock] is in milliseconds, from any
+ * starting point.
  */
 @Composable
 internal fun rememberPlayerState(
@@ -157,6 +177,7 @@ internal fun rememberPlayerState(
             state.duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
             state.currentPosition = player.currentPosition.coerceAtLeast(0L)
             state.followSlowLink(player, nowMs = clock(), linkLost = LostLink.isLost.value)
+            state.followBehindLive(player)
             delay(pollIntervalMs)
         }
     }
