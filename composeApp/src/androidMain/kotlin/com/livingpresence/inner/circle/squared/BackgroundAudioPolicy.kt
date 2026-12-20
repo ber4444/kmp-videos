@@ -44,7 +44,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  *   the video variants sit idle while the audio plays.
  * - Position carries over as the window position. The siblings are segment-aligned
  *   nDVR playlists that grow from the same start, so a position means the same moment
- *   in each. A viewer at the live edge goes to the new item's live edge instead.
+ *   in each. A live viewer keeps it on the way to the audio, whose playlist runs some 6 s
+ *   behind the video's: its own live position would repeat what they just heard. Coming
+ *   back, they go to the video's live position, which makes up for what the swaps cost.
  * - With no audio rendition (a download played offline, a stream with no ladder), or
  *   when the resolution fails, it falls back to disabling the video track, which saves
  *   decode but not data.
@@ -115,6 +117,9 @@ internal data class NowPlaying(
     val positionMs: Long,
     val durationMs: Long,
     val isLive: Boolean,
+    /** Where live playback starts, as [Player.livePositionMs] gives it. */
+    val livePositionMs: Long = C.TIME_UNSET,
+    val playWhenReady: Boolean = true,
 )
 
 internal fun Player.nowPlaying(): NowPlaying {
@@ -126,6 +131,8 @@ internal fun Player.nowPlaying(): NowPlaying {
         positionMs = currentPosition,
         durationMs = duration,
         isLive = isCurrentMediaItemLive,
+        livePositionMs = livePositionMs(),
+        playWhenReady = playWhenReady,
     )
 }
 
@@ -139,7 +146,7 @@ internal sealed interface SwapDecision {
     /** The ladder is still loaded: just make sure video is on. */
     data object RestoreVideoTrack : SwapDecision
 
-    /** Play the audio-only chunklist from [startPositionMs]; null is the live edge. */
+    /** Play the audio-only chunklist from [startPositionMs]; null is the default position. */
     data class AudioOnly(val startPositionMs: Long?) : SwapDecision
 
     /** Play the ladder again from [startPositionMs]; null is the default position. */
@@ -155,7 +162,7 @@ internal fun decideWhenHidden(stream: ScreenStream, now: NowPlaying): SwapDecisi
     // left to download. Swapping either would restart loading in the background.
     now.playbackState != Player.STATE_BUFFERING && now.playbackState != Player.STATE_READY ->
         SwapDecision.DisableVideoTrack
-    else -> SwapDecision.AudioOnly(resumePositionMs(now))
+    else -> SwapDecision.AudioOnly(audioPositionMs(now))
 }
 
 /**
@@ -178,16 +185,23 @@ internal fun decideWhenVisible(
 }
 
 /**
- * The window position to resume [now] from in a sibling rendition, or null for the live
- * edge: a live viewer within [liveEdgeThresholdMs] of it stays live, rather than falling
- * behind by however long the swap took.
+ * The window position to resume [now] from in the ladder, or null for its live position: a
+ * live viewer stays live, rather than falling behind by however long the swap took. One who
+ * had gone back, or paused, keeps their place.
  */
-internal fun resumePositionMs(now: NowPlaying, liveEdgeThresholdMs: Long = LIVE_EDGE_THRESHOLD_MS): Long? {
-    val position = now.positionMs.coerceAtLeast(0L)
-    if (!now.isLive) return position
-    if (now.durationMs == C.TIME_UNSET || now.durationMs <= 0L) return null
-    return if (position >= now.durationMs - liveEdgeThresholdMs) null else position
+internal fun resumePositionMs(now: NowPlaying): Long? {
+    val position = audioPositionMs(now) ?: return null
+    if (!now.isLive || !now.playWhenReady) return position
+    return if (position >= now.livePositionMs - LIVE_TOLERANCE_MS) null else position
 }
+
+/**
+ * The window position to resume [now] from in the audio-only rendition: always the same
+ * place, as [BackgroundAudioPolicy] explains. Null, for the default position, only when a
+ * live stream hasn't loaded far enough to say where it is.
+ */
+internal fun audioPositionMs(now: NowPlaying): Long? =
+    if (now.isLive && now.livePositionMs == C.TIME_UNSET) null else now.positionMs.coerceAtLeast(0L)
 
 /**
  * Carries out the policy described on [BackgroundAudioPolicy] for one screen item.

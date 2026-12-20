@@ -117,6 +117,8 @@ internal class PlaybackService : MediaLibraryService() {
             )
             .build()
         lostLinkPolicy.follow(player)
+        // After an outage, someone who was watching live goes back to live.
+        player.keepLive()
 
         val sessionActivityIntent = packageManager.getLaunchIntentForPackage(packageName)
             ?.let { intent ->

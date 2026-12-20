@@ -33,7 +33,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -80,7 +79,9 @@ class BackgroundAudioPolicyTest {
         positionMs: Long = 600_000,
         durationMs: Long = 3_600_000,
         isLive: Boolean = false,
-    ) = NowPlaying(mediaId, uri, state, positionMs, durationMs, isLive)
+        livePositionMs: Long = if (isLive) durationMs - 12_000 else C.TIME_UNSET,
+        playWhenReady: Boolean = true,
+    ) = NowPlaying(mediaId, uri, state, positionMs, durationMs, isLive, livePositionMs, playWhenReady)
 
     @Test
     fun hiddenTheLadderDropsToTheAudioChunklistWhereItWas() {
@@ -88,14 +89,28 @@ class BackgroundAudioPolicyTest {
     }
 
     @Test
-    fun aLiveViewerAtTheEdgeStaysLiveAndOneBehindItKeepsTheirPlace() {
-        val atEdge = now(isLive = true, positionMs = 3_598_500, durationMs = 3_600_000)
-        val behind = now(isLive = true, positionMs = 1_200_000, durationMs = 3_600_000)
-        val unknownWindow = now(isLive = true, durationMs = C.TIME_UNSET)
+    fun hiddenALiveViewerHearsTheSoundCarryOnWithoutARepeat() {
+        // Live video plays 8.5 to 12.5 s from the end of the window, measured.
+        val live = now(isLive = true, positionMs = 3_590_000)
+        val unknownWindow = now(isLive = true, livePositionMs = C.TIME_UNSET)
 
-        assertEquals(SwapDecision.AudioOnly(null), decideWhenHidden(stream, atEdge))
-        assertEquals(SwapDecision.AudioOnly(1_200_000), decideWhenHidden(stream, behind))
-        assertNull(resumePositionMs(unknownWindow))
+        assertEquals(SwapDecision.AudioOnly(3_590_000), decideWhenHidden(stream, live))
+        assertEquals(SwapDecision.AudioOnly(null), decideWhenHidden(stream, unknownWindow))
+    }
+
+    @Test
+    fun seenAgainALiveViewerIsLiveAndOthersKeepTheirPlace() {
+        fun back(positionMs: Long, playWhenReady: Boolean = true) = decideWhenVisible(
+            stream,
+            now(uri = AUDIO_0, isLive = true, positionMs = positionMs, playWhenReady = playWhenReady),
+            handoffPositionMs = null,
+        )
+
+        assertEquals(SwapDecision.Ladder(null), back(3_595_000), "live sound is 1 to 5 s from the end")
+        assertEquals(SwapDecision.Ladder(null), back(3_583_000), "a few seconds lost to the swap")
+        assertEquals(SwapDecision.Ladder(3_570_000), back(3_570_000), "gone back 18 s")
+        assertEquals(SwapDecision.Ladder(1_200_000), back(1_200_000))
+        assertEquals(SwapDecision.Ladder(3_595_000), back(3_595_000, playWhenReady = false), "paused")
     }
 
     @Test

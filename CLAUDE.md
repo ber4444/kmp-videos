@@ -250,6 +250,15 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   activity inside the 5 s grace period, and a swap run from its composition went with
   it, leaving the ladder downloading video for nobody. A disposed screen counts as
   hidden, and closing the player clears the holder.
+- **On Android, judge "watching live" by `livePositionMs()`, never by the end of the window**
+  (`LiveEdge.kt`). Media3 plays a live event about 12 s before the end, so a rule of "within
+  3 s of the end" never applied, and every swap and outage left the viewer further behind.
+  `resumePositionMs` takes a live viewer back to live when the ladder returns. The way to the
+  audio keeps the position (`audioPositionMs`), because the `_aac` playlist runs about 6 s
+  behind the video's and its own live position would repeat what was just heard.
+  `Player.keepLive()` does the same after a lost connection, on the service's player, so it
+  covers the phone, a hidden screen and the car. Someone who went back or paused keeps their
+  place. A link that is only slow is left alone, as jumping ahead would cost it its buffer.
 - **iOS makes the same swap from the player screen** (`Platform.ios.kt`), as there is no
   service: 5 s after the app goes to the background, unless Picture in Picture shows the
   video, `AVPlayerBridge.enterAudioOnly` plays the `_aac` chunklist from the same position,

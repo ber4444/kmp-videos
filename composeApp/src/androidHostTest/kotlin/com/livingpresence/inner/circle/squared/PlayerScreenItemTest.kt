@@ -1,6 +1,7 @@
 package com.livingpresence.inner.circle.squared
 
 import android.content.Context
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -46,7 +47,15 @@ class PlayerScreenItemTest {
         positionMs: Long = 1_200_000,
         durationMs: Long = 3_600_000,
         isLive: Boolean = false,
-    ) = NowPlaying(mediaId, AUDIO, state, positionMs, durationMs, isLive)
+    ) = NowPlaying(
+        mediaId,
+        AUDIO,
+        state,
+        positionMs,
+        durationMs,
+        isLive,
+        livePositionMs = if (isLive) durationMs - 12_000 else C.TIME_UNSET,
+    )
 
     @Test
     fun anEventTheServiceIsNotPlayingStartsFresh() {
@@ -61,8 +70,8 @@ class PlayerScreenItemTest {
         assertEquals(ScreenStart.Continue(1_200_000), screenStart(now(state = Player.STATE_BUFFERING), "event:7"))
         assertEquals(
             ScreenStart.Continue(null),
-            screenStart(now(isLive = true, positionMs = 3_599_000), "event:7"),
-            "a live viewer at the edge stays live",
+            screenStart(now(isLive = true, positionMs = 3_590_000), "event:7"),
+            "a live viewer stays live",
         )
     }
 

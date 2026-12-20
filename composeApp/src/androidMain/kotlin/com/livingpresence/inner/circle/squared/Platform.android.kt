@@ -89,7 +89,6 @@ import kotlinx.coroutines.delay
 
 private const val APP_TAG = "InnerCircleSquared"
 private const val CONTROLS_AUTO_HIDE_MS = 3_000L
-internal const val LIVE_EDGE_THRESHOLD_MS: Long = 3_000L
 
 
 /**
@@ -277,19 +276,6 @@ private fun ExoPlayerScreen(
     // the control bar, so auto-hiding out from under it would close a list the viewer is
     // still reading — and it is long enough that three seconds is not enough to read it.
     var captionMenuOpen by remember(player) { mutableStateOf(false) }
-
-    val canJumpToLive by remember(state, isScrubbing, sliderFraction) {
-        derivedStateOf {
-            val duration = state.duration
-            if (!state.isLive || !state.isSeekable || duration <= 0L) {
-                false
-            } else {
-                val effectivePosition = if (isScrubbing) (duration * sliderFraction).roundToLong()
-                else state.currentPosition
-                effectivePosition < (duration - LIVE_EDGE_THRESHOLD_MS).coerceAtLeast(0L)
-            }
-        }
-    }
 
     // Keep the slider thumb tracking playback while not being dragged. Needed
     // for live streams in particular: the production Wowza nDVR window grows
