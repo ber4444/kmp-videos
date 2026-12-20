@@ -192,7 +192,7 @@ internal fun decideWhenVisible(
 internal fun resumePositionMs(now: NowPlaying): Long? {
     val position = audioPositionMs(now) ?: return null
     if (!now.isLive || !now.playWhenReady) return position
-    return if (position >= now.livePositionMs - LIVE_TOLERANCE_MS) null else position
+    return if (watchingLive(position.asSeconds(), now.livePositionMs.asSeconds())) null else position
 }
 
 /**

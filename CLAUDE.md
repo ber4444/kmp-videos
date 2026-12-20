@@ -263,7 +263,9 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   audio keeps the position (`audioPositionMs`), because the `_aac` playlist runs about 6 s
   behind the video's and its own live position would repeat what was just heard.
   `Player.keepLive()` does the same after a lost connection, on the service's player, so it
-  covers the phone, a hidden screen and the car. Someone who went back or paused keeps their
+  covers the phone, a hidden screen and the car. Whether a viewer counts as live is
+  `LiveEdgeKeeper`'s rule in `commonMain`, shared with iOS (6 s, `LIVE_THRESHOLD_SECONDS`);
+  `LiveEdge.kt` keeps only what is Media3's: the live position, spotting an outage, the seek. Someone who went back or paused keeps their
   place. A link that is only slow is left alone, as jumping ahead would cost it its buffer.
 - **iOS makes the same swap from the player screen** (`Platform.ios.kt`), as there is no
   service: 5 s after the app goes to the background, unless Picture in Picture shows the
