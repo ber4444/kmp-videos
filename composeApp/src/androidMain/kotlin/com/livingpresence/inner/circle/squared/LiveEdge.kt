@@ -6,15 +6,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 
 /**
- * How far behind [livePositionMs] a viewer still counts as watching live.
- *
- * Measured on a live event on 19 Dec 2026: live video plays from 0 to 5 s *past* that
- * position, and the audio-only rendition 5 to 9 s past its own. A swap between the two
- * costs 2 to 3 s.
- */
-internal const val LIVE_TOLERANCE_MS: Long = 6_000L
-
-/**
  * Where live playback starts in the current item, or [C.TIME_UNSET] when it isn't live or
  * hasn't loaded.
  *
@@ -29,6 +20,9 @@ internal fun Player.livePositionMs(): Long {
     return if (window.isLive && !window.isPlaceholder) window.defaultPositionMs else C.TIME_UNSET
 }
 
+/** A Media3 position or live position, in ms, as the seconds [LiveEdgeKeeper] takes. */
+internal fun Long.asSeconds(): Double = this / 1000.0
+
 /**
  * Decides when playback that fell behind during a lost connection goes back to live.
  *
@@ -36,45 +30,49 @@ internal fun Player.livePositionMs(): Long {
  * ([LostLinkPolicy]). On a live event that leaves the viewer behind by the length of the
  * outage, and they may not know it: five minutes, after a five-minute one.
  *
- * Whether they were live can only be told from before the outage. During it the live
- * position the player knows stands still, and playback runs on past it through the buffer.
- * So this looks each time the playlist is refreshed, and remembers.
+ * Whether they were live is [LiveEdgeKeeper]'s rule, shared with iOS. This feeds it what
+ * only Media3 knows: the live position at each refresh of the playlist, the viewer's seeks
+ * and pauses, and the outage itself.
  *
  * Only an outage counts, seen as the live position moving by [outageMs] or more at once. It
  * normally moves by 4 s. On a link that is merely slow, playback falls behind bit by bit. It
  * is left there, because jumping ahead would throw away the buffer it needs.
  */
-internal class LiveCatchUp(
-    private val toleranceMs: Long = LIVE_TOLERANCE_MS,
-    private val outageMs: Long = 10_000L,
-) {
+internal class LiveCatchUp(private val outageMs: Long = 10_000L) {
+    private var keeper = LiveEdgeKeeper()
     private var lastLivePositionMs: Long? = null
-    private var wasLive = false
 
     /** Another item was set. */
     fun itemChanged() {
+        keeper = LiveEdgeKeeper()
         lastLivePositionMs = null
-        wasLive = false
     }
 
     /** Someone paused. What they paused has to be there when they press play. */
-    fun paused() {
-        wasLive = false
-    }
+    fun paused() = keeper.paused()
 
     /** Someone moved to [positionMs]. */
-    fun moved(positionMs: Long, livePositionMs: Long) {
-        wasLive = livePositionMs != C.TIME_UNSET && positionMs >= livePositionMs - toleranceMs
-    }
+    fun moved(positionMs: Long, livePositionMs: Long) =
+        keeper.moved(positionMs.asSeconds(), livePositionMs.takeUnless { it == C.TIME_UNSET }?.asSeconds())
 
     /** The playlist was refreshed. Returns whether to go back to live now. */
     fun refreshed(positionMs: Long, livePositionMs: Long, playWhenReady: Boolean): Boolean {
         if (livePositionMs == C.TIME_UNSET) return false
-        val movedBy = lastLivePositionMs?.let { livePositionMs - it } ?: 0L
+        val previousMs = lastLivePositionMs
         lastLivePositionMs = livePositionMs
-        val isLive = positionMs >= livePositionMs - toleranceMs
-        val catchUp = !isLive && wasLive && playWhenReady && movedBy >= outageMs
-        wasLive = isLive || catchUp
+        val position = positionMs.asSeconds()
+        val live = livePositionMs.asSeconds()
+        // Judged against the live position from before the outage: during it the one the
+        // player knew stood still, and playback ran on past it through the buffer.
+        val catchUp = previousMs != null &&
+            livePositionMs - previousMs >= outageMs &&
+            !watchingLive(position, live) &&
+            keeper.returnsToLive(position, previousMs.asSeconds(), paused = !playWhenReady)
+        // Media3 knows its position as soon as its live position, so every refresh counts,
+        // paused or not: [paused] covers the pause itself.
+        keeper.look(position, live, playing = true)
+        // The player is about to be at the live position.
+        if (catchUp) keeper.moved(live, live)
         return catchUp
     }
 }

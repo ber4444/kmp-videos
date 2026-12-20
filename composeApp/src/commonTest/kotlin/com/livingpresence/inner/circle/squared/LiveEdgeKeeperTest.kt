@@ -76,4 +76,43 @@ internal class LiveEdgeKeeperTest {
         rule.look(0.0, 165.2, playing = false)
         assertFalse(rule.returnsToLive(176.0, 163.2, paused = false))
     }
+
+    // ── What Android feeds it as well: seeks, pauses, and the threshold ─────────
+
+    @Test
+    fun six_seconds_behind_still_counts_as_live_and_a_little_more_does_not() {
+        assertTrue(watchingLive(position = 594.0, liveEdge = 600.0))
+        assertFalse(watchingLive(position = 593.9, liveEdge = 600.0))
+        assertTrue(watchingLive(position = 608.0, liveEdge = 600.0), "the audio rendition plays past the edge")
+    }
+
+    @Test
+    fun jumping_to_the_edge_makes_the_viewer_live_at_once() {
+        watch(500.0, 600.0)
+        rule.moved(600.0, 600.0)
+        assertTrue(rule.returnsToLive(612.0, 600.0, paused = false))
+    }
+
+    @Test
+    fun going_back_counts_from_the_moment_of_the_seek() {
+        watch(600.0, 600.0)
+        rule.moved(550.0, 600.0)
+        assertFalse(rule.returnsToLive(562.0, 600.0, paused = false))
+    }
+
+    @Test
+    fun a_seek_where_the_edge_is_unknown_counts_as_behind() {
+        watch(600.0, 600.0)
+        rule.moved(600.0, null)
+        assertFalse(rule.returnsToLive(601.0, 600.0, paused = false))
+    }
+
+    @Test
+    fun a_pause_counts_as_behind_until_the_next_look() {
+        watch(600.0, 600.0)
+        rule.paused()
+        assertFalse(rule.returnsToLive(601.0, 600.0, paused = false))
+        watch(602.0, 604.0)
+        assertTrue(rule.returnsToLive(603.0, 604.0, paused = false))
+    }
 }
