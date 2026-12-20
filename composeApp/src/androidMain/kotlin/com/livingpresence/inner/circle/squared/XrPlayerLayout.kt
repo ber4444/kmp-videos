@@ -5,7 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,8 +62,12 @@ internal val SpatialVideoPanelMinWidth: Dp = 480.dp
 /** The caption panel sits beside the video at this width, as a rolling transcript. */
 internal val SpatialCaptionPanelWidth: Dp = 420.dp
 
-/** Height of the Orbiter that carries the player controls under the video panel. */
-private val SpatialControlsHeight = 168.dp
+/**
+ * Least height of the Orbiter that carries the player controls under the video panel:
+ * what their two bars take at the default text size. Starting there keeps the Orbiter
+ * from growing when the slider appears, which is once the video's length is known.
+ */
+internal val SpatialControlsMinHeight: Dp = 200.dp
 
 /** Gap between the bottom edge of the video panel and the controls Orbiter. */
 private val SpatialControlsGap = 24.dp
@@ -237,18 +241,7 @@ internal fun SpatialPlayerLayout(
                         ),
                     ),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            // The Orbiter measures its content against the panel's current
-                            // size, so this follows the panel as the viewer resizes it. A
-                            // fixed width stayed at the opening width when the panel grew.
-                            .fillMaxWidth()
-                            .height(SpatialControlsHeight)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(Color.Black.copy(alpha = 0.7f)),
-                    ) {
-                        controls()
-                    }
+                    SpatialControlsSurface(controls)
                 }
             }
             if (captions != null) {
@@ -268,6 +261,28 @@ internal fun SpatialPlayerLayout(
                 }
             }
         }
+    }
+}
+
+/**
+ * What the controls Orbiter holds: [controls] on a rounded dark surface, at least
+ * [SpatialControlsMinHeight] tall and taller if they need it, as with large text. At a
+ * fixed 168 dp the bottom bar covered part of the top one and dimmed Close.
+ */
+@Composable
+internal fun SpatialControlsSurface(controls: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier
+            // The Orbiter measures its content against the panel's current size, so this
+            // follows the panel as the viewer resizes it. A fixed width stayed at the
+            // opening width when the panel grew.
+            .fillMaxWidth()
+            .heightIn(min = SpatialControlsMinHeight)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color.Black.copy(alpha = 0.7f)),
+        propagateMinConstraints = true,
+    ) {
+        controls()
     }
 }
 
