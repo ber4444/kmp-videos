@@ -176,6 +176,10 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   opened offline fails after the usual few tries, because it has no ladder until Retry resolves one,
   and so does a refusal by the server. Test with Wi-Fi and mobile data *off* as well as
   with a link that goes quiet: only the first made Media3 fail within 20 s.
+- **A link that is only slow says "Slow connection" on both platforms, after a 2 s stall.**
+  `SlowLinkMonitor` decides when. iOS feeds it from the player screen's 4 Hz pump, Android
+  from `PlayerState`'s 500 ms poll, and `PlayerState.linkNotice` picks what Android shows: a
+  lost connection outranks a slow one, and nothing shows before the first frame.
 - **R8**: `androidApp/proguard-rules.pro` deliberately has no blanket
   `-keep class pkg.** { *; }` rules. Libraries ship their consumer rules, and AGP
   keeps manifest components. Add a targeted rule only for a demonstrated

@@ -26,13 +26,13 @@ import androidx.compose.ui.unit.dp
  * only sound plays, or it has stalled and is waiting for data, or it has given up on the
  * stream (see [GiveUpRecovery]).
  *
- * Android shows only [SlowLinkNotice.RECONNECTING], while ExoPlayer waits for a lost
- * connection (`LostLinkPolicy`). ExoPlayer never plays the audio-only tier from a ladder
- * that also lists video.
+ * On Android, ExoPlayer has stalled in the same way, or it is waiting for a lost connection
+ * (`LostLinkPolicy`). It never plays the audio-only tier from a ladder that also lists video,
+ * so there is no "sound only" there.
  */
 @Composable
 internal fun SlowConnectionNotice(notice: SlowLinkNotice, modifier: Modifier = Modifier) {
-    // Cross-fades between the two messages, and keeps the words on screen while
+    // Cross-fades between the messages, and keeps the words on screen while
     // the notice fades out.
     AnimatedContent(
         targetState = notice,

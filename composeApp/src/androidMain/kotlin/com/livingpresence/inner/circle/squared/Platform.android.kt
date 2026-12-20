@@ -393,11 +393,7 @@ private fun ExoPlayerScreen(
 
     val playbackError = rememberErrorState(player).error
     val linkLost by LostLink.isLost.collectAsState()
-    val linkNotice = if (linkLost && state.isBuffering && state.canPause && playbackError == null) {
-        SlowLinkNotice.RECONNECTING
-    } else {
-        SlowLinkNotice.NONE
-    }
+    val linkNotice = state.linkNotice(linkLost = linkLost, hasFailed = playbackError != null)
 
     // One control surface for both layouts: drawn over the video on a flat screen,
     // and in an Orbiter under the video panel in Android XR's Full Space.

@@ -3,13 +3,13 @@ package com.livingpresence.inner.circle.squared
 import com.livingpresence.mediakit.ProbedRendition
 
 /**
- * What the player says over the picture when the connection can't keep up. All of it is
- * for iOS, except that Android shares [RECONNECTING].
+ * What the player says over the picture when the connection can't keep up. iOS shows all
+ * of it, Android [WAITING] and [RECONNECTING].
  *
  * [SOUND_ONLY] is for AVPlayer on the ladder's audio-only tier: sound plays, but
  * there is no moving picture. [WAITING] is for a stall after playback started,
  * when nothing plays at all. Before it existed, a drop to 250 kbps froze the
- * picture for up to 12 seconds with no word of why (#165).
+ * picture on iOS for up to 12 seconds with no word of why (#165).
  */
 internal enum class SlowLinkNotice(val text: String?) {
     NONE(null),
@@ -27,15 +27,18 @@ internal enum class SlowLinkNotice(val text: String?) {
 }
 
 /**
- * One look at the iOS player, taken by the player screen's 4 Hz pump.
+ * One look at the player: every 250 ms by the iOS player screen, every 500 ms by Android's
+ * `PlayerState`.
  *
- * @property wantsToPlay the requested rate is above zero, so the viewer hasn't paused.
- * AVPlayer keeps the rate while it waits for data, so this is true during a stall.
- * @property isPlaying AVPlayer's time control status says it is playing.
- * @property isStalled AVPlayer is waiting for data with an item to play.
- * @property videoFrameRate frames drawn per second; 0 while only sound plays.
+ * @property wantsToPlay the viewer hasn't paused. On iOS the requested rate is above zero,
+ * on Android `playWhenReady` is set, and both stay that way during a stall.
+ * @property isPlaying media is advancing: AVPlayer's time control status, or ExoPlayer's
+ * `isPlaying`.
+ * @property isStalled the player is waiting for data with an item to play.
+ * @property videoFrameRate frames drawn per second; 0 while only sound plays. Android
+ * doesn't measure it and leaves it at 0.
  * @property indicatedBitrate the declared `BANDWIDTH` of the variant AVPlayer last
- * switched to, or 0 or less while unknown.
+ * switched to, or 0 or less while unknown, as it always is on Android.
  * @property bufferedAheadSeconds media loaded past the playhead, in seconds.
  */
 internal data class PlayerSample(
@@ -49,8 +52,9 @@ internal data class PlayerSample(
 )
 
 /**
- * Follows the iOS player through slow links: which [SlowLinkNotice] to show, and
- * when to make AVPlayer play from the buffer it already has.
+ * Follows the player through slow links: which [SlowLinkNotice] to show and, on iOS,
+ * when to make AVPlayer play from the buffer it already has. Android ignores that answer,
+ * since ExoPlayer resumes by itself once it has enough loaded.
  *
  * AVPlayer waits out a stall until it predicts it can play on without another
  * one. After a drop from 3 Mbps to 500 kbps that wait lasted about 10 seconds in
