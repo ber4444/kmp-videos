@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -41,12 +40,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material3.IconButton
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import com.livingpresence.mediakit.EventInfo
 import kotlin.math.ceil
 
@@ -230,121 +223,13 @@ private fun LiveEventTile(
                 if (!event.isLive && onDownload != null) {
                     DownloadAffordance(
                         state = downloadState,
+                        title = event.title,
                         onDownload = { onDownload(event) },
                         onRemove = { onRemoveDownload?.invoke(event.eventNumber) },
                     )
                 }
             }
         }
-    }
-}
-
-/**
- * Download button reflecting state: not-downloaded (download), queued (…),
- * waiting on the network (signal glyph), in-progress (percentage), completed
- * (check / remove), failed (amber retry).
- */
-@Composable
-private fun DownloadAffordance(
-    state: EventDownloadState?,
-    onDownload: () -> Unit,
-    onRemove: () -> Unit,
-) {
-    val status = state?.state ?: DownloadStatus.NOT_DOWNLOADED
-    when (status) {
-        DownloadStatus.COMPLETED -> {
-            IconButton(onClick = onRemove) {
-                CheckIcon(color = Color(0xFFB9F6CA))
-            }
-        }
-        DownloadStatus.DOWNLOADING -> {
-            val percent = state?.percent ?: 0f
-            IconButton(onClick = onRemove) {
-                Text(
-                    "${percent.toInt()}%",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            }
-        }
-        // Accepted but not transferring yet. Distinguishing these from 0% matters:
-        // a queued download is about to start, a waiting one will not move until
-        // the device is back on an acceptable network.
-        DownloadStatus.QUEUED -> {
-            IconButton(onClick = onRemove) {
-                Text(
-                    "…",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            }
-        }
-        DownloadStatus.WAITING -> {
-            IconButton(onClick = onRemove) {
-                NetworkWaitIcon(color = Color(0xFFFFD180))
-            }
-        }
-        DownloadStatus.FAILED -> {
-            IconButton(onClick = onDownload) {
-                DownloadIcon(color = Color(0xFFFF8A80))
-            }
-        }
-        DownloadStatus.NOT_DOWNLOADED, DownloadStatus.REMOVING -> {
-            IconButton(onClick = onDownload) {
-                DownloadIcon(color = Color.White)
-            }
-        }
-    }
-}
-
-/**
- * Signal bars with the strongest bar dimmed — "queued, waiting for a network
- * this download is allowed to use".
- */
-@Composable
-private fun NetworkWaitIcon(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(24.dp)) {
-        val barWidth = size.width * 0.16f
-        val gap = size.width * 0.1f
-        repeat(3) { index ->
-            val barHeight = size.height * (0.3f + 0.22f * index)
-            val left = size.width * 0.16f + index * (barWidth + gap)
-            drawRect(
-                color = if (index == 2) color.copy(alpha = 0.3f) else color,
-                topLeft = androidx.compose.ui.geometry.Offset(left, size.height * 0.85f - barHeight),
-                size = androidx.compose.ui.geometry.Size(barWidth, barHeight),
-            )
-        }
-    }
-}
-
-@Composable
-private fun DownloadIcon(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(24.dp)) {
-        val path = Path().apply {
-            moveTo(size.width * 0.5f, size.height * 0.8f)
-            lineTo(size.width * 0.2f, size.height * 0.5f)
-            lineTo(size.width * 0.4f, size.height * 0.5f)
-            lineTo(size.width * 0.4f, size.height * 0.2f)
-            lineTo(size.width * 0.6f, size.height * 0.2f)
-            lineTo(size.width * 0.6f, size.height * 0.5f)
-            lineTo(size.width * 0.8f, size.height * 0.5f)
-            close()
-        }
-        drawPath(path = path, color = color)
-        drawLine(color = color, start = androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height * 0.9f), end = androidx.compose.ui.geometry.Offset(size.width * 0.8f, size.height * 0.9f), strokeWidth = size.width * 0.1f, cap = StrokeCap.Round)
-    }
-}
-
-@Composable
-private fun CheckIcon(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(24.dp)) {
-        val path = Path().apply {
-            moveTo(size.width * 0.2f, size.height * 0.5f)
-            lineTo(size.width * 0.4f, size.height * 0.7f)
-            lineTo(size.width * 0.8f, size.height * 0.3f)
-        }
-        drawPath(path = path, color = color, style = Stroke(width = size.width * 0.1f, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 
