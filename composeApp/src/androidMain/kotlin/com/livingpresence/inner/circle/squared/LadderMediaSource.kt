@@ -28,6 +28,10 @@ import kotlinx.coroutines.withContext
 internal class LadderMediaSourceBuilder(
     private val context: Context,
     private val config: MediaKitConfig = MediaKitConfig.Default,
+    /** The download index, keyed by feed ID. Tests hand in their own. */
+    private val downloads: () -> Map<Int, DownloadCenter.EventDownloadState> = {
+        DownloadCenter.get(context).snapshot()
+    },
 ) {
     /**
      * Resolve (if possible) and build the media source for [eventNumber].
@@ -66,22 +70,14 @@ internal class LadderMediaSourceBuilder(
                 renditions = ladder.renditions,
             )
         } else {
-            // If we are offline and probing fails, we must fall back to the exact URL
-            // we downloaded to cache (which is P360 by default), otherwise ExoPlayer
-            // misses the cache hit on the master eventUrl.
-            val isDownloaded = runCatching {
-                DownloadCenter.get(context).snapshot()[eventNumber]?.state == DownloadCenter.DownloadState.COMPLETED
-            }.getOrDefault(false)
-            
-            // A public concert is downloaded under its feed ID, not the stream's
-            // event number, so the lookup above misses it. The URL the player
-            // was handed is then the right fallback: offline, the gallery hands
-            // over the exact rendition that was downloaded.
-            val fallbackUri = if (isDownloaded) {
-                config.renditionUrl(eventNumber, RenditionTier.P360)
-            } else {
-                fallbackUrl ?: config.eventUrl(eventNumber)
-            }
+            // Offline the probe fails, and the URL that was asked for is the
+            // stream's master, which isn't in the cache: only the rendition
+            // that was downloaded is. Play that one, from the cache.
+            val requestedUrl = fallbackUrl ?: config.eventUrl(eventNumber)
+            val downloaded = runCatching {
+                downloadedRenditionFor(eventNumber, requestedUrl, downloads())
+            }.getOrNull()
+            val fallbackUri = downloaded ?: requestedUrl
 
             ItemResult(
                 mediaItemUri = fallbackUri,
@@ -137,6 +133,35 @@ internal class LadderMediaSourceBuilder(
         /** Non-null only when a multi-rendition ladder was synthesized. */
         val renditions: List<com.livingpresence.mediakit.ProbedRendition>?,
     )
+}
+
+/**
+ * The rendition URL a completed download stored for the stream [url] plays, or
+ * null when nothing that plays it has been downloaded.
+ *
+ * Downloads are keyed by feed ID, which is the stream's own number only for a
+ * member event. A public concert, or a manifest extra that lists a numbered
+ * stream, is downloaded under an ID of its own (from
+ * [FeedConfig.CONCERT_EVENT_NUMBER_BASE] for concerts), so looking the stream
+ * number up in the index misses it. The stored URL is what was downloaded and
+ * is the cache key, so it is matched to [url] by host and stream number, the
+ * way iOS finds its downloads ([SavedDownloads.sameStream]), and played as it
+ * was stored, at whatever quality was picked. When more than one download holds
+ * the stream, the one keyed by [eventNumber] itself comes first.
+ */
+internal fun downloadedRenditionFor(
+    eventNumber: Int,
+    url: String,
+    downloads: Map<Int, DownloadCenter.EventDownloadState>,
+): String? {
+    val holders = downloads.values.filter {
+        it.state == DownloadCenter.DownloadState.COMPLETED &&
+            it.streamUrl.isNotEmpty() &&
+            SavedDownloads.sameStream(it.streamUrl, url)
+    }
+    val holder = holders.firstOrNull { it.eventNumber == eventNumber }
+        ?: holders.minByOrNull { it.eventNumber }
+    return holder?.streamUrl
 }
 
 /** A user-facing label for a rendition tier (used in the quality menu). */
