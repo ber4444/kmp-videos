@@ -55,7 +55,11 @@ targets:
               - "$(DISCORD_REDIRECT_SCHEME)"
         # Both resolve from build settings so a CI build can override them
         # without rewriting this file. MARKETING_VERSION (the user-visible
-        # version) is bumped per release by hand, below. CURRENT_PROJECT_VERSION
+        # version) is bumped per release by hand, below, and has to be bumped
+        # as soon as a version is approved: App Store Connect then closes that
+        # version's train, and every later upload carrying it, TestFlight-only
+        # ones included, fails with ITMS-90062 and 90186 ("The train version
+        # '1.2' is closed for new build submissions"). CURRENT_PROJECT_VERSION
         # below is only the floor for local builds: App Store Connect rejects an
         # upload whose CFBundleVersion is not higher than the last one it
         # accepted, so codemagic.yaml's ios-release workflow looks up the highest
@@ -100,7 +104,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.livingpresence.inner.circle.squared
         # See the CFBundleShortVersionString / CFBundleVersion note above.
-        MARKETING_VERSION: "1.2"
+        MARKETING_VERSION: "1.3"
         CURRENT_PROJECT_VERSION: "3"
         # ics_ios/Assets.xcassets holds the golden bark on white — the same
         # artwork androidApp draws its adaptive icon from (res/drawable/ypf.png
