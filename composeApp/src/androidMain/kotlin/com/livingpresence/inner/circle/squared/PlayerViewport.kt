@@ -64,6 +64,25 @@ internal class ViewportTrackSelection(
     Clock.DEFAULT,
 ) {
 
+    /** The chunk the last [evaluateQueueSize] asked to discard the buffer from. */
+    private var discardedFrom: MediaChunk? = null
+
+    /**
+     * Asks only once to discard from a given chunk. Stepping up, Media3 discards what is
+     * buffered at a lower tier, but HLS can't discard a chunk that a later one is spliced
+     * onto, and drops only what follows the splice. Asked again each time, it loads the same
+     * segment over and over until the playhead comes near: 91 times after one Picture in
+     * Picture window was expanded, on a Pixel 7a.
+     */
+    override fun evaluateQueueSize(playbackPositionUs: Long, queue: List<MediaChunk>): Int {
+        val keep = super.evaluateQueueSize(playbackPositionUs, queue)
+        if (keep >= queue.size) return keep
+        val first = queue[keep]
+        if (first === discardedFrom) return queue.size
+        discardedFrom = first
+        return keep
+    }
+
     override fun canSelectFormat(format: Format, trackBitrate: Int, effectiveBitrate: Long): Boolean =
         super.canSelectFormat(format, trackBitrate, effectiveBitrate) && fitsViewport(format)
 
