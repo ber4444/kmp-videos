@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Keeps the service player waiting through a lost connection, so that playback carries on
@@ -53,6 +54,14 @@ internal class LostLinkPolicy : DefaultLoadErrorHandlingPolicy() {
     @Volatile
     private var playerWaits = false
 
+    /**
+     * How often each load in flight failed for want of a connection and was waited for.
+     * Media3 counts those in `errorCount` along with every other failure of the load, so
+     * they come off before it is held against the limit: otherwise the first refusal after
+     * a long outage would be far past it.
+     */
+    private val waitedFor = ConcurrentHashMap<Long, Int>()
+
     override fun getMinimumLoadableRetryCount(dataType: Int): Int = Int.MAX_VALUE
 
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
@@ -61,14 +70,19 @@ internal class LostLinkPolicy : DefaultLoadErrorHandlingPolicy() {
         if (delayMs == C.TIME_UNSET) return delayMs
         if (itemHasPlayed && loadErrorInfo.exception.isLostLink) {
             LostLink.lost()
+            waitedFor.merge(loadErrorInfo.loadEventInfo.loadTaskId, 1, Int::plus)
             return delayMs.coerceAtMost(MAX_RETRY_DELAY_MS)
         }
         val limit = super.getMinimumLoadableRetryCount(loadErrorInfo.mediaLoadData.dataType)
-        return if (playerWaits && loadErrorInfo.errorCount > limit) C.TIME_UNSET else delayMs
+        val failures = loadErrorInfo.errorCount - (waitedFor[loadErrorInfo.loadEventInfo.loadTaskId] ?: 0)
+        return if (playerWaits && failures > limit) C.TIME_UNSET else delayMs
     }
 
     /** A load finished, or was called off. Only a load that still fails says the link is lost. */
-    override fun onLoadTaskConcluded(loadTaskId: Long) = LostLink.over()
+    override fun onLoadTaskConcluded(loadTaskId: Long) {
+        waitedFor.remove(loadTaskId)
+        LostLink.over()
+    }
 
     /** Follows [player], the one this policy was given to. Call it on the player's thread. */
     fun follow(player: Player) {
