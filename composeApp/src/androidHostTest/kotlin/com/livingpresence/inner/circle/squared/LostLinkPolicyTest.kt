@@ -111,6 +111,27 @@ class LostLinkPolicyTest {
     }
 
     @Test
+    fun aRefusalAfterALongOutageGetsAsManyTriesAsWithoutOne() {
+        playThenWait()
+        for (errorCount in 1..20) retryDelay(offline(), errorCount)
+
+        for (errorCount in 21..23) {
+            assertEquals(5_000.coerceAtMost((errorCount - 1) * 1_000), retryDelay(refused(), errorCount).toInt())
+        }
+        assertEquals(C.TIME_UNSET, retryDelay(refused(), errorCount = 24))
+    }
+
+    @Test
+    fun anOutageIsForgottenWithItsLoad() {
+        playThenWait()
+        for (errorCount in 1..20) retryDelay(offline(), errorCount)
+
+        policy.onLoadTaskConcluded(1)
+
+        assertEquals(C.TIME_UNSET, retryDelay(refused(), errorCount = 4))
+    }
+
+    @Test
     fun aPlaylistThatDoesNotParseIsNeverTriedAgain() {
         playThenWait()
 
