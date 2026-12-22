@@ -201,6 +201,10 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - Android playback is owned by `PlaybackService` (a `MediaLibraryService`), not
   by a composable, so it survives config changes and powers background
   audio and PiP. Don't move the player into composition.
+- **The video tier follows the player view's size** (`ViewportTrackSelection`), so
+  Picture in Picture loads less. Don't move that cap into the track selector's
+  parameters (`setViewportSize`, `setMaxVideoSize`): changing which tracks a
+  selection holds drops the buffer, and the picture froze on every window change.
 - **Android Auto runs the app as a media (audio) app, not a parked video app.**
   Android Auto has no parked video category (games only), and Play rejects a
   video app that declares `CAR_LAUNCHER`. `res/xml/automotive_app_desc.xml`

@@ -1,5 +1,7 @@
 package com.livingpresence.inner.circle.squared
 
+import androidx.compose.ui.unit.roundToIntSize
+import androidx.compose.runtime.snapshotFlow
 import android.app.Activity
 import android.graphics.Bitmap
 import android.util.Log
@@ -571,6 +573,16 @@ private fun ExoPlayerScreen(
         )
         return
     }
+
+    // The pixels the video covers, pinch-zoom included, cap the tier the service loads.
+    // Not in Full Space, whose panel returns above and keeps the display's cap.
+    LaunchedEffect(videoZoom) {
+        snapshotFlow {
+            val scale = if (HostBridge.inPipState.value) 1f else videoZoom.scale
+            (videoZoom.contentSize * scale).roundToIntSize()
+        }.collect(PlayerViewport::show)
+    }
+    DisposableEffect(Unit) { onDispose { PlayerViewport.clear() } }
 
     Box(
         modifier = Modifier
