@@ -45,6 +45,7 @@ public object LadderSynthesizer {
         return buildString {
             appendLine(HEADER)
             appendLine(VERSION)
+            appendLine(INDEPENDENT_SEGMENTS)
             appendLine()
             for (rendition in uniqueByTier) {
                 append(streamInfLine(rendition))
@@ -70,4 +71,14 @@ public object LadderSynthesizer {
 
     private const val HEADER = "#EXTM3U"
     private const val VERSION = "#EXT-X-VERSION:6"
+
+    /**
+     * Every segment starts with a key frame, in every rendition, so a player can
+     * change tier at a segment boundary. Without this Media3 assumes otherwise:
+     * to change tier it loads again the segment the previous tier ends with, and
+     * keeps the old tier if playback has already read into it. On a link too slow
+     * for 720p the buffer is always that short, so playback that started there
+     * stayed there.
+     */
+    private const val INDEPENDENT_SEGMENTS = "#EXT-X-INDEPENDENT-SEGMENTS"
 }
