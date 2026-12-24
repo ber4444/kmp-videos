@@ -1,6 +1,7 @@
 # CarPlay — Implementation Plan
 
-> **Living document, not started.** Each step gets checked off with a note when it lands,
+> **Living document. Phases 1 to 3 are done (December 2026), checked in the Simulator only;
+> 2.3 and everything from Phase 4 need an iPhone.** Each step gets checked off with a note when it lands,
 > so another session can resume. Read "Blockers" first: nothing in Phase 4 onward can be
 > run without a physical iPhone and an approved entitlement.
 
@@ -54,7 +55,7 @@ through Now Playing otherwise. Play/pause/seek come from the dash and steering w
 Code for Phases 1–3 can be written and unit-tested without either. It also fixes things
 iOS lacks today (lock-screen controls, playback that outlives the player screen).
 
-## Current iOS state (what the plan builds on)
+## iOS state before Phase 1 (what the plan built on)
 
 - `iosApp/ics_ios/ICSApp.swift` is a SwiftUI `App` with one `WindowGroup` that hosts
   `MainViewControllerKt.mainViewController()`. `project.yml` sets
@@ -76,58 +77,53 @@ iOS lacks today (lock-screen controls, playback that outlives the player screen)
 
 ## Phase 1 — Move playback out of composition
 
-- [ ] 1.1 Add `IosPlaybackEngine` (iosMain, `internal object`). It owns one AVPlayer via
-  `AVPlayerBridge`, the current item, and the `AVAudioSession(.playback)` activation now
-  done by the screen. API: `play(item: CarItem)`, `pause()`, `resume()`, `seek(ms)`,
-  `stop()`, plus a `StateFlow<EngineState>` (item, isPlaying, position, duration,
-  isLive, error).
-- [ ] 1.2 `PlatformPlayerScreen` (iOS) renders the engine's player instead of creating
-  one. "Close" calls `engine.stop()`, the counterpart of Android's
-  `stop()+clearMediaItems()`. Backgrounding keeps playing.
-- [ ] 1.3 PiP keeps working: the `AVPictureInPictureController` binds to the engine's
-  player layer.
-- [ ] 1.4 Any new AVPlayer call (`currentItem`, `replaceCurrentItem`, `rate`) goes
-  through `composeApp/native/avplayer/cinterop/AVPlayerBridge.{h,m}`, per CLAUDE.md:
-  cinterop doesn't merge AVPlayer's category methods.
-- [ ] 1.5 Build `:composeApp:linkDebugFrameworkIosSimulatorArm64` and the Xcode project
-  locally. CI compiles no Kotlin/Native.
+- [x] 1.1 `IosPlaybackEngine` (iosMain, `internal object`): `open(url)` for the player
+  screen, `play(item, wantVideo)` for a car, `play()`, `pause()`, `seekTo(ms)`, `stop()`, and
+  a `StateFlow<EngineState>`. It plays one stream at a time, but each stream gets an
+  `IosPlayback` with an `AVPlayerBridge` of its own instead of all sharing one AVPlayer: the
+  bridge remembers unfinished seeks and reloads, which must not reach the next stream.
+  Everything that kept playback going in the screen moved with it (`GiveUpRecovery`,
+  `LiveEdgeKeeper`, `DropoutQualityRestorer`, `SlowLinkMonitor`, the background swap).
+- [x] 1.2 `PlatformPlayerScreen` (iOS) renders the engine's playback. Playback ends as the
+  last screen showing it is disposed, whichever way it goes, rather than from the close
+  button: navigation can also take the screen away. Zoom, slider, captions and scrub
+  previews stayed in the screen. If a car starts something else, the screen closes.
+- [x] 1.3 Picture in Picture belongs to `IosPlayback`, as the background swap has to ask
+  whether its window is open.
+- [x] 1.4 No new AVPlayer call was needed, so `AVPlayerBridge.{h,m}` didn't change.
+- [x] 1.5 The framework and the Xcode project build. (CI's `ios` job links the framework and
+  runs the iOS tests by now, but not the Xcode project.)
 
 ## Phase 2 — Now Playing and remote commands
 
-- [ ] 2.1 `NowPlayingPublisher` (iosMain, `platform.MediaPlayer`) sets
-  `MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo` from `EngineState`: title,
-  artist "Apollo Videos", artwork, `MPNowPlayingInfoPropertyIsLiveStream`,
-  elapsed/duration/rate for recordings. A live nDVR window grows, so update the duration
-  on every tick rather than once.
-- [ ] 2.2 `MPRemoteCommandCenter`: play, pause, togglePlayPause, skipForward/Backward,
-  and changePlaybackPosition for recordings. Disable seeking for live without DVR.
+- [x] 2.1 `NowPlayingPublisher` sets `MPNowPlayingInfoCenter.nowPlayingInfo` from
+  `EngineState`: title, artist, artwork (the app's background picture), the live flag, and
+  length, position and rate for recordings. It publishes only what the system can't count on
+  by itself, not every look: `isOutdatedBy` in `NowPlaying.kt`. AVPlayer gives a live event
+  no duration, so there is no growing length to publish.
+- [x] 2.2 `MPRemoteCommandCenter`: play, pause, toggle, ±15 s and changing the position. The
+  last three only for recordings. A live event has a DVR window, but no duration to seek on,
+  and the player screen has no slider for it either.
 - [ ] 2.3 Verify on any iPhone: lock screen and Control Center show the event and
   controls. This is also a user-visible iOS fix outside the car.
 
 ## Phase 3 — A Swift-facing bridge for the car
 
-CarPlay's scene delegate is Swift (UIKit templates). It needs the feed and the engine
-from Kotlin. Per CLAUDE.md, public `:composeApp` API exists only for host entry points,
-with explicit return types. This is one.
+CarPlay's scene delegate is Swift (UIKit templates). It gets the feed and the engine from
+Kotlin through one public object. Nothing calls it before Phase 4.
 
-- [ ] 3.1 `public object CarPlayBridge` (iosMain):
-  - `fun loadFeed(onResult: (List<CarFeedRow>) -> Unit, onError: (String) -> Unit)`
-    uses `PublishedFeed.events.value`, or the public concerts via `ExtraVideoCatalog` +
-    `asConcerts()` when empty. Same rule and reasons as Android's `CarCatalog`: never
-    call `VideoRepository.loadEvents` (it writes the process-wide stream host).
-  - `fun play(eventNumber: Int, wantVideo: Boolean)` resolves the row's stream. With
-    `wantVideo = false`, play the ladder's audio-only chunklist when there is one, else
-    the plain URL with `AVPlayerItem.preferredPeakBitRate` set low.
-  - `fun observe(onChange: (CarNowPlaying) -> Unit): Cancellable` for row progress.
-  - `public class CarFeedRow(val eventNumber: Int, val title: String, val isLive:
-    Boolean, val durationMs: Long)` and `CarNowPlaying` are plain classes, so the
-    Objective-C header stays simple.
-- [ ] 3.2 Unit tests in `commonTest`/`iosTest` for the published-vs-concerts choice and
-  the audio-tier choice. `PublishedFeed` is a process global, so clear it in teardown,
-  as `CarMediaLibraryTest` does.
-- [ ] 3.3 Remember the last played row (`NSUserDefaults`) so "play" with nothing loaded
-  resumes it, the counterpart of `LastPlayedStore`. Resolve it against the current feed,
-  so a member event can't resume after sign-out.
+- [x] 3.1 `public object CarPlayBridge` (iosMain): `loadFeed`, `observeFeed` (for 4.6),
+  `play(eventNumber, wantVideo)`, `resumeLast(wantVideo)` and `observe`, which end with
+  `CarObservation.cancel()`. The rules are in `CarFeed`, on top of `CarCatalog`, which moved
+  from Android to `commonMain`, so both cars list the same. Without `wantVideo` the engine
+  starts on the audio-only chunklist, or with none caps the plain stream's bit rate. The
+  video ladder is loaded once a player screen on the phone shows the stream.
+- [x] 3.2 Unit tests: `CarFeedTest` and `NowPlayingTest` (commonTest), `CarPlaybackTest`,
+  `IosPlaybackEngineTest` and `NowPlayingPublisherTest` (iosTest).
+- [x] 3.3 `LastPlayedEvent` (`NSUserDefaults`) remembers the event number of whatever feed
+  entry played last. `resumeLast` looks it up in the current feed, so a member event can't
+  resume after sign-out. Phase 4 has to call it: with nothing loaded, the engine leaves the
+  system's play command off.
 
 ## Phase 4 — The CarPlay scene (needs the entitlement and an iPhone to run)
 

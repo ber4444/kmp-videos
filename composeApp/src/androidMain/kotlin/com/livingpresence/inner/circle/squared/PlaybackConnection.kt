@@ -53,9 +53,6 @@ internal fun rememberPlaybackController(context: Context): MediaController? {
     return controller
 }
 
-/** The app's name as the session shows it: the artist line, and the car's browse root. */
-internal const val APP_DISPLAY_NAME: String = "Apollo Videos"
-
 /**
  * Session and browse artwork until events carry thumbnails of their own: a raster image
  * in `:androidApp`'s `res/drawable-nodpi`.
@@ -126,9 +123,4 @@ private fun mediaItem(url: String, mimeType: String?, title: String, mediaId: St
     if (mediaId != null) builder.setMediaId(mediaId)
     if (mimeType != null) builder.setMimeType(mimeType)
     return builder.build()
-}
-
-private fun titleFor(url: String): String {
-    val eventNumber = parseEventNumber(url)
-    return if (eventNumber != null) "Event $eventNumber" else APP_DISPLAY_NAME
 }
