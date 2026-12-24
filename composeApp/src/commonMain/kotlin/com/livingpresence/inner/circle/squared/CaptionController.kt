@@ -13,7 +13,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import com.livingpresence.inner.circle.squared.transcription.CaptionLanguage
 import com.livingpresence.inner.circle.squared.transcription.CaptionMenuOption
 import com.livingpresence.inner.circle.squared.transcription.TranscriberStatus
@@ -189,12 +193,16 @@ internal fun rememberCaptionController(available: Boolean = true, active: Boolea
  *   [dismissesControlsOnCaptionSelection].
  * @param onMenuOpenChange reports the menu opening and closing, so a platform that auto-hides
  *   its controls can hold them up while the viewer reads a list this long.
+ * @param onMenuPositioned reports where the open menu sits in the window, in pixels, for the web
+ *   player, whose video covers the menu unless it is cut away there. See [videoClipPath]. It can
+ *   still fire while a closed menu fades out, so pair it with [onMenuOpenChange].
  */
 @Composable
 internal fun CaptionLanguageMenu(
     controller: CaptionController,
     onCaptionsShown: () -> Unit = {},
     onMenuOpenChange: (Boolean) -> Unit = {},
+    onMenuPositioned: (Rect) -> Unit = {},
 ) {
     val status by controller.status.collectAsState()
     var expanded by remember { mutableStateOf(false) }
@@ -225,7 +233,11 @@ internal fun CaptionLanguageMenu(
                 color = Color.White.copy(alpha = 0.7f),
             )
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { setExpanded(false) }) {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { setExpanded(false) },
+            modifier = Modifier.onGloballyPositioned { onMenuPositioned(it.boundsInWindow()) },
+        ) {
             controller.options.forEach { option ->
                 DropdownMenuItem(
                     text = { Text(option.label) },
@@ -295,6 +307,8 @@ internal fun dismissesControlsOnCaptionSelection(captionsNowEnabled: Boolean): B
  * @param onCaptionMenuOpenChange reports the caption menu opening and closing, so a platform
  *   that auto-hides its controls can hold them up while the menu is on screen. Defaults to a
  *   no-op for the players that never hide their controls on a timer.
+ * @param onCaptionMenuPositioned reports where the open caption menu sits in the window. Only the
+ *   web player needs it. See [CaptionLanguageMenu].
  */
 @Composable
 internal fun PlayerTopRightControls(
@@ -304,12 +318,14 @@ internal fun PlayerTopRightControls(
     trailingControls: @Composable () -> Unit = {},
     onCaptionsShown: () -> Unit = {},
     onCaptionMenuOpenChange: (Boolean) -> Unit = {},
+    onCaptionMenuPositioned: (Rect) -> Unit = {},
 ) {
     if (captionController.available) {
         CaptionLanguageMenu(
             controller = captionController,
             onCaptionsShown = onCaptionsShown,
             onMenuOpenChange = onCaptionMenuOpenChange,
+            onMenuPositioned = onCaptionMenuPositioned,
         )
     }
     trailingControls()

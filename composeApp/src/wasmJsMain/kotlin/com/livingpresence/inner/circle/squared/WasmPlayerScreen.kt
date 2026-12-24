@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -185,6 +186,8 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
     // Black strip (CSS px) reserved above the controls for captions when CC is on: the
     // overlay's two caption rows plus its own padding and the gap above the controls.
     val captionStripCss = 72.0
+    var captionMenuOpen by remember { mutableStateOf(false) }
+    var captionMenuBounds by remember { mutableStateOf<Rect?>(null) }
 
     // Scrub Preview State
     var isScrubbing by remember { mutableStateOf(false) }
@@ -260,6 +263,17 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
                 video.style.setProperty("top", "${topCss}px")
                 video.style.setProperty("height", "${heightCss}px")
             }
+        }
+
+        // The caption menu is drawn on the canvas, so the <video> above it would hide most of
+        // its rows and take their clicks. While the menu is open, cut the video away where the
+        // menu sits. The rest of the video lets clicks through to the canvas, so that a click
+        // outside the menu closes it.
+        LaunchedEffect(videoElement, captionMenuOpen, captionMenuBounds, topBarBottomPx, density) {
+            val video = videoElement ?: return@LaunchedEffect
+            val hole = captionMenuBounds?.takeIf { captionMenuOpen }
+            video.style.setProperty("clip-path", videoClipPath(hole, topBarBottomPx, density))
+            video.style.setProperty("pointer-events", if (captionMenuOpen) "none" else "auto")
         }
 
         DisposableEffect(videoElement, url) {
@@ -362,6 +376,11 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
                 topRightControls = {
                     PlayerTopRightControls(
                         captionController = captionController,
+                        onCaptionMenuOpenChange = { open ->
+                            captionMenuOpen = open
+                            if (!open) captionMenuBounds = null
+                        },
+                        onCaptionMenuPositioned = { captionMenuBounds = it },
                         onToggleStats = { showStats = !showStats },
                         qualityMenu = {
                             QualityMenu(
