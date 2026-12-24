@@ -206,9 +206,11 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - **Security dependency floors are listed three times**: the `buildscript` block in
   `settings.gradle.kts`, the `buildscript` block in `build.gradle.kts`, and
   `forceSecurityPatchedVersions()` in `build.gradle.kts`. To raise a floor, change
-  every copy that lists it. The `settings.gradle.kts` copy has no httpcomponents
-  5.x entries. `io.netty` is forced only on the 4.1 line, because forcing 4.2
-  requests down breaks resolution.
+  every copy that lists it. They are exact versions, not minimums: an entry older
+  than what a library requests downgrades it, so check that when raising versions.
+  HttpClient 5 has no entry because its pin did exactly that (CVE-2026-71290).
+  `io.netty` is forced only on the 4.1 line, because forcing 4.2 requests down
+  breaks resolution.
 - Android playback is owned by `PlaybackService` (a `MediaLibraryService`), not
   by a composable, so it survives config changes and powers background
   audio and PiP. Don't move the player into composition.
