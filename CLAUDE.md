@@ -95,7 +95,9 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   - for `:androidApp`: `HostBridge` (including `enablePlaybackMeter`), `PipController`,
     `DiscordConfig.clientId`, `DiscordAuthBroker.deliver`/`isAuthRedirect`,
     `TranscriptionSecrets.sonioxTokenEndpoint`
-  - for Swift: `mainViewController()` and `handleDeepLink()`
+  - for Swift: `mainViewController()`, `handleDeepLink()`, and `CarPlayBridge` with the
+    classes it hands out (`CarFeedRow`, `CarNowPlaying`, `CarObservation`). Nothing calls
+    the bridge yet: the CarPlay scene is a later phase of `docs/carplay-plan.md`
   - for wasm: `main()`
 
   Make something public only when one of those hosts calls it, and give the
@@ -186,7 +188,7 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   and so does a refusal by the server. Test with Wi-Fi and mobile data *off* as well as
   with a link that goes quiet: only the first made Media3 fail within 20 s.
 - **A link that is only slow says "Slow connection" on both platforms, after a 2 s stall.**
-  `SlowLinkMonitor` decides when. iOS feeds it from the player screen's 4 Hz pump, Android
+  `SlowLinkMonitor` decides when. iOS feeds it from `IosPlayback`'s 250 ms look, Android
   from `PlayerState`'s 500 ms poll, and `PlayerState.linkNotice` picks what Android shows: a
   lost connection outranks a slow one, and nothing shows before the first frame.
 - **R8**: `androidApp/proguard-rules.pro` deliberately has no blanket
@@ -295,8 +297,18 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   Nothing jumps by itself after a slow link: the viewer decides. Don't measure the 15 s
   from the end of the window, which Media3 keeps 12 s ahead of its live position (#224's
   "30 to 35 s behind" was 18 to 23 s behind the live position).
-- **iOS makes the same swap from the player screen** (`Platform.ios.kt`), as there is no
-  service: 5 s after the app goes to the background, unless Picture in Picture shows the
+- **iOS playback is owned by `IosPlaybackEngine`, not by a composable.** It plays one stream
+  at a time through an `IosPlayback`, which holds the `AVPlayerBridge` and everything that
+  keeps it going: recovery, return to live, tier recovery, the background swap, Picture in
+  Picture. The player screen only draws it. Playback ends when the last screen showing it is
+  disposed, not only by the close button, and a view that goes must not empty the player.
+  Pause and play through `IosPlayback`, never the bridge, or `GiveUpRecovery` starts a stream
+  again that the viewer paused on the lock screen. `NowPlayingPublisher` feeds the lock
+  screen, Control Center and later CarPlay from the engine's state; the rules are in
+  `NowPlaying.kt` in `commonMain`. A live event gets no length and no seeking there, as
+  AVPlayer gives it no duration.
+- **iOS makes the same swap in `IosPlayback`**, whenever nobody can see the video:
+  5 s after the app goes to the background, unless Picture in Picture shows the
   video, `AVPlayerBridge.enterAudioOnly` plays the `_aac` chunklist from the same position
   (or the live edge, as above), and coming back reloads a freshly resolved ladder.
   AVPlayer doesn't pick the ladder's audio-only tier by itself just because nobody
