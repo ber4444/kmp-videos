@@ -13,8 +13,8 @@ import kotlin.js.JsAny
 
 /**
  * Web transport built on the browser `WebSocket`. Unlike Ktor's JS engine it can pass
- * the auth `token` subprotocol (`new WebSocket(url, ['token', key])`), which is how
- * Deepgram authenticates in a browser — the `Authorization` header can't be set on a
+ * an auth subprotocol (`new WebSocket(url, ['soniox-api-key', key])`), which is how
+ * Soniox and Deepgram authenticate in a browser — the `Authorization` header can't be set on a
  * WebSocket handshake. [headers] are therefore ignored on web.
  */
 internal actual fun createWsTransport(): WsTransport = RawWsTransport()

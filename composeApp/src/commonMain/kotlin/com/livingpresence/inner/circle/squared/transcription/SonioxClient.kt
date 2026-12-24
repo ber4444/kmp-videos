@@ -1,5 +1,6 @@
 package com.livingpresence.inner.circle.squared.transcription
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -8,13 +9,15 @@ import kotlinx.serialization.json.Json
 
 /**
  * Soniox streaming ASR over websocket. The protocol differs from Deepgram: the first
- * frame is a JSON **config** (carrying the API key and audio format), then raw
+ * frame is a JSON **config** (model and audio format), then raw
  * 16 kHz mono s16le PCM is streamed as binary frames. Results arrive as a stream of
  * tokens, each flagged `is_final`; final tokens are concatenated into a line that is
  * committed as a cue at sentence boundaries, while non-final tokens form the live tail.
  *
- * Because the key travels in the config frame (not a handshake header), Soniox works
- * unchanged on the browser transport. The connect/send/receive lifecycle — including the
+ * The key travels with the connection: in the `Authorization` header on native, and in the
+ * WebSocket protocols list in a browser, which can't set headers. It must not be sent both
+ * ways (Soniox answers 400), nor only in the config frame, which Soniox refuses from
+ * 15 January 2027. The connect/send/receive lifecycle — including the
  * reconnect loop — lives in [WebSocketTranscriber]; this subclass supplies the endpoint,
  * the config handshake, the keepalive, the `finalize` on end-of-stream, and Soniox's
  * token protocol.
@@ -59,7 +62,7 @@ import kotlinx.serialization.json.Json
  * here — Soniox's own Pipecat integration does the same full reconnect for any settings change
  * outside speaker-diarization formatting, which is the closest thing to an authoritative second
  * source on the wire protocol. [LiveTranscriber.enable] opening a fresh session on every
- * language change is therefore the correct behavior for `stt-rt-v5`, not a gap to close.
+ * language change is therefore the correct behavior for `stt-rt-v6`, not a gap to close.
  *
  * NOTE: endpoint host and field names should be re-verified against current Soniox
  * docs (see docs/live-captions-plan.md) — they change and this hasn't been run against
@@ -73,12 +76,16 @@ internal class SonioxClient(
     private val domain: String? = null,
     private val terms: List<String> = emptyList(),
     private val translationTerms: Map<String, String> = emptyMap(),
+    transportFactory: () -> WsTransport = { createWsTransport() },
 ) : WebSocketTranscriber(
     apiKey,
     // encodeDefaults so the config frame carries the model/format fields Soniox needs;
     // explicitNulls=false so the optional `translation` and `context` blocks are *absent*
     // rather than null when captions aren't being translated, or when there is no glossary.
     json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false },
+    reconnect = ReconnectPolicy(),
+    transportFactory = transportFactory,
+    dispatcher = Dispatchers.Default,
 ) {
 
     override val providerName = "Soniox"
@@ -90,6 +97,8 @@ internal class SonioxClient(
 
     override fun headers(apiKey: String) = mapOf("Authorization" to "Bearer $apiKey")
 
+    override fun subprotocols(apiKey: String) = listOf("soniox-api-key", apiKey)
+
     /** Soniox's documented keepalive control message; sent only while no audio is flowing. */
     override val idleFrame = "{\"type\":\"keepalive\"}"
 
@@ -99,7 +108,6 @@ internal class SonioxClient(
     override suspend fun onOpen(ws: WsSession, apiKey: String) {
         lineBuffer.clear()
         val config = SonioxConfig(
-            apiKey = apiKey,
             sampleRate = sampleRate,
             languageHints = languageHints,
             translation = translateTo?.let { SonioxTranslation(targetLanguage = it) },
@@ -176,8 +184,7 @@ internal class SonioxClient(
 
     @Serializable
     private data class SonioxConfig(
-        @SerialName("api_key") val apiKey: String,
-        val model: String = "stt-rt-v5",
+        val model: String = "stt-rt-v6",
         @SerialName("audio_format") val audioFormat: String = "pcm_s16le",
         @SerialName("sample_rate") val sampleRate: Int,
         @SerialName("num_channels") val numChannels: Int = 1,
