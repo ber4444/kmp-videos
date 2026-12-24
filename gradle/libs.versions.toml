@@ -15,22 +15,22 @@ lifecycle = "2.11.0"
 navigation-compose = "2.10.0"
 kotlinx-coroutines = "1.11.0"
 kotlinx-coroutines-test = "1.11.0"
-ktor = "3.6.2"
+ktor = "3.6.3"
 media3 = "1.11.1"
 androidx-work = "2.12.0"
 androidx-car-app = "1.7.0"
 kotlinx-serialization = "1.13.0"
-dokka = "2.3.0"
+dokka = "2.3.1"
 kover = "0.9.11"
 binary-compatibility-validator = "0.18.2"
 kotlincrypto-hash = "0.8.0"
-logback = "1.6.8"
+logback = "1.6.10"
 robolectric = "4.18.1"
 # Jetpack Compose for XR. 1.0.0-rc01's AAR asks for compileSdk 36 and AGP 8.9.1 or
 # newer, and its minSdk is 24, the same as ours. It only creates an XR session where
 # the device has the android.software.xr.api.spatial feature; everywhere else it
 # reports no spatial UI and its native libraries (~7.8 MB per ABI) just ship unused.
-xr-compose = "1.0.0-rc01"
+xr-compose = "1.1.0-alpha01"
 
 [libraries]
 # The Gradle plugins themselves, for build-logic's convention plugins to compile

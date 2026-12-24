@@ -66,7 +66,11 @@ internal class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
 
-        val trackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(this)
+        // A small window (Picture in Picture, split screen) loads a smaller tier still.
+        val trackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(
+            this,
+            ViewportTrackSelection.Factory { PlayerViewport.size },
+        )
         // FU-5: viewport-aware ABR. Cap the highest decoded video to what the
         // physical display can actually show, so the player never decodes a
         // rendition larger than the screen (saves bandwidth + decode on the

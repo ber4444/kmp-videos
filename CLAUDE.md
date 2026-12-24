@@ -34,6 +34,7 @@ wiring is by constructor (`rememberMainViewModel()` in `App.kt`).
 ./gradlew :mediakit:testAndroidHostTest :composeApp:testAndroidHostTest
 ./gradlew :mediakit:apiCheck
 ./gradlew -PserverOnly=true :server:test     # no Android SDK needed
+(cd eval && python -m pytest tests -q)       # needs eval/requirements.txt; offline, no keys
 
 # More tests
 ./gradlew :mediakit:jvmTest                  # fastest loop for SDK logic
@@ -95,7 +96,9 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   - for `:androidApp`: `HostBridge` (including `enablePlaybackMeter`), `PipController`,
     `DiscordConfig.clientId`, `DiscordAuthBroker.deliver`/`isAuthRedirect`,
     `TranscriptionSecrets.sonioxTokenEndpoint`
-  - for Swift: `mainViewController()` and `handleDeepLink()`
+  - for Swift: `mainViewController()`, `handleDeepLink()`, and `CarPlayBridge` with the
+    classes it hands out (`CarFeedRow`, `CarNowPlaying`, `CarObservation`). Nothing calls
+    the bridge yet: the CarPlay scene is a later phase of `docs/carplay-plan.md`
   - for wasm: `main()`
 
   Make something public only when one of those hosts calls it, and give the
@@ -158,10 +161,18 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   data again, even with the connection back. Now and then it stays waiting instead, and
   reports nothing. Neither play nor a seek revives the item. Only a new one does, which
   `GiveUpRecovery` loads once the stream answers again, as does `AVPlayerBridge.play`
-  after a give-up. Code that reads the rate or `timeControlStatus` sees a plain pause
+  after a give-up. Both go to where the viewer moved during the outage, if they did:
+  `AVPlayerBridge` keeps the target of an unfinished seek, because AVPlayer's current time
+  falls back to the old spot as it gives up. Seek through the bridge, not the player. Code
+  that reads the rate or `timeControlStatus` sees a plain pause
   after a give-up, so check `hasGivenUp` too. Test player changes with the link cut for
   40 s, not only slowed, and with connections *refused*: on a link that merely goes
   quiet AVPlayer often recovers by itself.
+- **On iOS, don't judge the link by the player's downloads on the audio-only tier.** They are
+  12 KB each and mostly wait for the answer, so 8 Mbps reads as 0.65. `DropoutQualityRestorer`
+  has a video segment timed instead (`measureLink`) before it reloads to get the picture
+  back. And nothing else may download next to the player on a slow link: at 500 kbps two
+  scrub previews cost the concert its picture, hence `ScrubPreviewGate`.
 - **On iOS a reload of a live event goes back to the live edge, unless the viewer had gone
   back or paused.** `LiveEdgeKeeper` decides, for every reload `AVPlayerBridge` makes.
   AVPlayer gives a live stream no duration, so the player shows no slider, and Jump to live
@@ -178,7 +189,7 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   and so does a refusal by the server. Test with Wi-Fi and mobile data *off* as well as
   with a link that goes quiet: only the first made Media3 fail within 20 s.
 - **A link that is only slow says "Slow connection" on both platforms, after a 2 s stall.**
-  `SlowLinkMonitor` decides when. iOS feeds it from the player screen's 4 Hz pump, Android
+  `SlowLinkMonitor` decides when. iOS feeds it from `IosPlayback`'s 250 ms look, Android
   from `PlayerState`'s 500 ms poll, and `PlayerState.linkNotice` picks what Android shows: a
   lost connection outranks a slow one, and nothing shows before the first frame.
 - **R8**: `androidApp/proguard-rules.pro` deliberately has no blanket
@@ -196,12 +207,18 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - **Security dependency floors are listed three times**: the `buildscript` block in
   `settings.gradle.kts`, the `buildscript` block in `build.gradle.kts`, and
   `forceSecurityPatchedVersions()` in `build.gradle.kts`. To raise a floor, change
-  every copy that lists it. The `settings.gradle.kts` copy has no httpcomponents
-  5.x entries. `io.netty` is forced only on the 4.1 line, because forcing 4.2
-  requests down breaks resolution.
+  every copy that lists it. They are exact versions, not minimums: an entry older
+  than what a library requests downgrades it, so check that when raising versions.
+  HttpClient 5 has no entry because its pin did exactly that (CVE-2026-71290).
+  `io.netty` is forced only on the 4.1 line, because forcing 4.2 requests down
+  breaks resolution.
 - Android playback is owned by `PlaybackService` (a `MediaLibraryService`), not
   by a composable, so it survives config changes and powers background
   audio and PiP. Don't move the player into composition.
+- **The video tier follows the player view's size** (`ViewportTrackSelection`), so
+  Picture in Picture loads less. Don't move that cap into the track selector's
+  parameters (`setViewportSize`, `setMaxVideoSize`): changing which tracks a
+  selection holds drops the buffer, and the picture froze on every window change.
 - **Android Auto runs the app as a media (audio) app, not a parked video app.**
   Android Auto has no parked video category (games only), and Play rejects a
   video app that declares `CAR_LAUNCHER`. `res/xml/automotive_app_desc.xml`
@@ -283,8 +300,18 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   Nothing jumps by itself after a slow link: the viewer decides. Don't measure the 15 s
   from the end of the window, which Media3 keeps 12 s ahead of its live position (#224's
   "30 to 35 s behind" was 18 to 23 s behind the live position).
-- **iOS makes the same swap from the player screen** (`Platform.ios.kt`), as there is no
-  service: 5 s after the app goes to the background, unless Picture in Picture shows the
+- **iOS playback is owned by `IosPlaybackEngine`, not by a composable.** It plays one stream
+  at a time through an `IosPlayback`, which holds the `AVPlayerBridge` and everything that
+  keeps it going: recovery, return to live, tier recovery, the background swap, Picture in
+  Picture. The player screen only draws it. Playback ends when the last screen showing it is
+  disposed, not only by the close button, and a view that goes must not empty the player.
+  Pause and play through `IosPlayback`, never the bridge, or `GiveUpRecovery` starts a stream
+  again that the viewer paused on the lock screen. `NowPlayingPublisher` feeds the lock
+  screen, Control Center and later CarPlay from the engine's state; the rules are in
+  `NowPlaying.kt` in `commonMain`. A live event gets no length and no seeking there, as
+  AVPlayer gives it no duration.
+- **iOS makes the same swap in `IosPlayback`**, whenever nobody can see the video:
+  5 s after the app goes to the background, unless Picture in Picture shows the
   video, `AVPlayerBridge.enterAudioOnly` plays the `_aac` chunklist from the same position
   (or the live edge, as above), and coming back reloads a freshly resolved ladder.
   AVPlayer doesn't pick the ladder's audio-only tier by itself just because nobody

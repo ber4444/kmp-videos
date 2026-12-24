@@ -252,6 +252,11 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 // Seeks started by -seekToTime: that AVPlayer hasn't finished. Main queue only.
 @property (nonatomic, assign) NSInteger pendingSeeks;
 @property (nonatomic, assign) CFAbsoluteTime lastSeekStart;
+// Where the newest seek is going, until it gets there; invalid otherwise. A seek made
+// without a connection isn't in the player's current time, so a reload that went by that
+// alone took the viewer back to the spot they had left (#207).
+@property (nonatomic, assign) CMTime seekTarget;
+@property (nonatomic, assign) NSUInteger newestSeek;
 @end
 
 @implementation AVPlayerBridge
@@ -350,6 +355,7 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
         _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
         _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
         _positionBeforeLiveReload = kCMTimeInvalid;
+        _seekTarget = kCMTimeInvalid;
         _ladderLoaderQueue = dispatch_queue_create("apollo.ladder-playlist", DISPATCH_QUEUE_SERIAL);
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(itemFailedToPlayToEnd:)
@@ -420,11 +426,15 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 }
 
 - (void)settleReload {
+    // Playing with no seek under way: wherever the last one was going, playback is now
+    // where it should be. A seek the system made, from the Picture in Picture window for
+    // example, cuts ours short without ours ever arriving.
+    if ([self isPlaybackActive] && ![self seekMayStillFinish]) self.seekTarget = kCMTimeInvalid;
     if (!CMTIME_IS_VALID(self.positionBeforeLiveReload)) return;
     AVPlayerItem *item = self.player.currentItem;
     if (item.status != AVPlayerItemStatusReadyToPlay) return;
     if (CMTIME_IS_NUMERIC(item.duration)) {
-        [self.player seekToTime:self.positionBeforeLiveReload];
+        [self seekToTime:self.positionBeforeLiveReload];
     } else if (item.seekableTimeRanges.count == 0) {
         return; // Not known yet.
     }
@@ -434,6 +444,12 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 - (void)reloadItem {
     CMTime position = self.player.currentTime;
     BOOL toLiveEdge = NO;
+    if (CMTIME_IS_VALID(self.seekTarget)) {
+        // The viewer moved, and AVPlayer hasn't got there. This outranks an unfinished
+        // reload for the live edge too, as the move is the newer of the two.
+        position = self.seekTarget;
+        self.positionBeforeLiveReload = kCMTimeInvalid;
+    }
     if (CMTIME_IS_VALID(self.positionBeforeLiveReload)) {
         // The last reload went for the live edge and hasn't got there.
         position = self.positionBeforeLiveReload;
@@ -452,8 +468,13 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
         [self loadURL:self.sourceURL];
     }
     // A live stream starts at its edge by itself.
-    if (toLiveEdge) return;
-    if (CMTIME_IS_NUMERIC(position) && CMTimeGetSeconds(position) > 0) [self.player seekToTime:position];
+    if (toLiveEdge) {
+        self.seekTarget = kCMTimeInvalid;
+        return;
+    }
+    // Through our own seek, so that a second reload before the new item has loaded still
+    // knows the position.
+    if (CMTIME_IS_NUMERIC(position) && CMTimeGetSeconds(position) > 0) [self seekToTime:position];
 }
 
 - (BOOL)hasGivenUp {
@@ -556,19 +577,33 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 - (void)seekToTime:(CMTime)time {
     self.pendingSeeks += 1;
     self.lastSeekStart = CFAbsoluteTimeGetCurrent();
+    self.seekTarget = time;
+    self.newestSeek += 1;
+    NSUInteger seek = self.newestSeek;
     __weak AVPlayerBridge *weakSelf = self;
     // AVPlayer calls back once per seek: finished, or not when a later seek or a new
     // item interrupts it. Either way that seek is over.
     [self.player seekToTime:time completionHandler:^(BOOL finished) {
         dispatch_async(dispatch_get_main_queue(), ^{
             AVPlayerBridge *bridge = weakSelf;
-            if (bridge != nil && bridge.pendingSeeks > 0) bridge.pendingSeeks -= 1;
+            if (bridge == nil) return;
+            if (bridge.pendingSeeks > 0) bridge.pendingSeeks -= 1;
+            // One that a newer seek cut short says nothing about where that one is going.
+            if (finished && seek == bridge.newestSeek) bridge.seekTarget = kCMTimeInvalid;
         });
     }];
 }
 
-- (BOOL)isSeeking {
+// NO after 15 s, in case AVPlayer never calls back.
+- (BOOL)seekMayStillFinish {
     return self.pendingSeeks > 0 && CFAbsoluteTimeGetCurrent() - self.lastSeekStart < 15.0;
+}
+
+- (BOOL)isSeeking {
+    if ([self seekMayStillFinish]) return YES;
+    // Without a connection a seek waits for as long as that lasts, or ends unfinished as
+    // AVPlayer gives up. The reload that follows still goes to its target.
+    return CMTIME_IS_VALID(self.seekTarget) && ![self isPlaybackActive];
 }
 
 - (id)addPeriodicTimeObserverForInterval:(CMTime)interval

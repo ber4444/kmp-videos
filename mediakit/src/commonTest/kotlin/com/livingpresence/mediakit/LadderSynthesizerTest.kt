@@ -50,6 +50,7 @@ class LadderSynthesizerTest {
         val expected = """
             #EXTM3U
             #EXT-X-VERSION:6
+            #EXT-X-INDEPENDENT-SEGMENTS
 
             #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,CODECS="avc1.42c01f,mp4a.40.2"
             https://host/live/event14/chunklist_w1_DVR.m3u8

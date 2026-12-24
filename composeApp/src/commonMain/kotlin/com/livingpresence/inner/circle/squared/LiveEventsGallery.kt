@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,6 +32,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -129,7 +132,22 @@ private fun EventFeed(
     // under the clock on any device that draws edge to edge.
     val safeArea = WindowInsets.safeDrawing.asPaddingValues()
     val layoutDirection = LocalLayoutDirection.current
+    // A keyed grid holds on to its first visible item, so events that a reload
+    // adds at the front (a live event, or the whole feed over the downloads shown
+    // offline) would land above the screen. Someone at the top stays at the top;
+    // further down, the keys keep their place. It has to happen before the new
+    // list is measured, hence not an effect.
+    val gridState = rememberLazyGridState()
+    remember(events) {
+        Snapshot.withoutReadObservation {
+            val atTop = gridState.firstVisibleItemIndex == 0 &&
+                gridState.firstVisibleItemScrollOffset == 0
+            if (atTop) gridState.requestScrollToItem(0)
+        }
+        events
+    }
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Adaptive(minSize = 220.dp),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
