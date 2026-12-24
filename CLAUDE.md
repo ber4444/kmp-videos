@@ -157,10 +157,18 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   data again, even with the connection back. Now and then it stays waiting instead, and
   reports nothing. Neither play nor a seek revives the item. Only a new one does, which
   `GiveUpRecovery` loads once the stream answers again, as does `AVPlayerBridge.play`
-  after a give-up. Code that reads the rate or `timeControlStatus` sees a plain pause
+  after a give-up. Both go to where the viewer moved during the outage, if they did:
+  `AVPlayerBridge` keeps the target of an unfinished seek, because AVPlayer's current time
+  falls back to the old spot as it gives up. Seek through the bridge, not the player. Code
+  that reads the rate or `timeControlStatus` sees a plain pause
   after a give-up, so check `hasGivenUp` too. Test player changes with the link cut for
   40 s, not only slowed, and with connections *refused*: on a link that merely goes
   quiet AVPlayer often recovers by itself.
+- **On iOS, don't judge the link by the player's downloads on the audio-only tier.** They are
+  12 KB each and mostly wait for the answer, so 8 Mbps reads as 0.65. `DropoutQualityRestorer`
+  has a video segment timed instead (`measureLink`) before it reloads to get the picture
+  back. And nothing else may download next to the player on a slow link: at 500 kbps two
+  scrub previews cost the concert its picture, hence `ScrubPreviewGate`.
 - **On iOS a reload of a live event goes back to the live edge, unless the viewer had gone
   back or paused.** `LiveEdgeKeeper` decides, for every reload `AVPlayerBridge` makes.
   AVPlayer gives a live stream no duration, so the player shows no slider, and Jump to live
