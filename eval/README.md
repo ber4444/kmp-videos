@@ -1,10 +1,30 @@
 # STT Provider Eval Harness
 
-A reproducible, pytest-driven harness that scores **Deepgram** and **Soniox** against
-a domain-specific golden set of event-stream audio, producing a per-provider
-`reports/scorecard.md` ([committed v5 snapshot](snapshots/v5/scorecard.md)): batch
-accuracy (WER/CER), domain-term recall (Entity F1), keyterm-boosting impact, and
-real-time streaming realism (flicker + finalization latency).
+Apollo Videos shows live captions. This harness picks the speech engine behind them, by scoring
+**Deepgram** and **Soniox** on 21 clips of the app's own kind of audio, streamed at real speed.
+
+| Engine | Words wrong | Special terms caught | Typical delay |
+|---|---:|---:|---:|
+| Deepgram Nova-3 | 27.6% | 12 of 24 | **1.4 s** |
+| Soniox v5 | 22.8% | 14 of 24 | 5.8 s |
+| **Soniox v6** | **19.9%** | **15 of 24** | 6.1 s |
+
+- **Soniox is more accurate, and it isn't luck.** v6 beat Deepgram on 18 of 21 clips, by 5 to 11
+  percentage points (95% interval).
+- **Deepgram is faster.** Soniox takes about 4 seconds longer to settle on the final words.
+- **Newer isn't better everywhere.** Soniox v6 may be better than v5 on live audio (that gap could
+  be chance), but it is worse than v5 on whole files.
+- **Limits:** 21 one-minute clips from one organization. It picks an engine for this app, not in
+  general.
+
+Details: [comparison with intervals](snapshots/provider_comparison.md),
+[v5 scorecard](snapshots/v5/scorecard.md), [v6 measurements](VENDOR_REFRESH_RESULTS_2026.md).
+
+**Try it:** the audio and transcripts are private, so [`examples/demo`](examples/demo/README.md) has
+invented data that runs with no API keys.
+
+The harness also measures caption flicker, delay and translation quality. A full run writes
+`reports/scorecard.md`.
 
 ## Setup
 
@@ -35,6 +55,7 @@ Everything except the two spending scripts runs offline from `fixtures/` and cos
 | Record **in-band translation** | `python scripts/record_translate.py --targets hu[,ru] [--variant all]` | 💲 live | Soniox translating on the socket, as the app does → `fixtures/soniox-translate[-nocontext\|-batch\|-endpointed]/{lang}/`; `--variant all` adds the context ablation, the batch ceiling and the endpointing arm; needs `SONIOX_API_KEY` |
 | **Calibrate the metric** | `python scripts/calibrate_metric.py --target hu` | 💲 cents | translates the reference with a second engine to measure how much of any score is engine resemblance rather than quality → `reports/metric_calibration.{lang}.md`; needs `GEMINI_API_KEY` |
 | Score | `python scoring/scorecard.py` | free | regenerates `reports/scorecard.md` from fixtures |
+| Compare | `python scripts/compare_providers.py --help` | free | paired comparison with intervals; this made `snapshots/provider_comparison.md` |
 
 `./run_eval.sh` chains the free steps + batch record + score, skipping work whose
 fixtures already exist.
@@ -111,8 +132,8 @@ fixtures already exist.
 
 ## Record/replay & cost
 
-- **Record/replay is the default posture.** Scoring, tests, and CI read only from
-  `fixtures/` and never spend. Only `record.py` / `record_stream.py` (and `pytest -m
+- **Record/replay is the default posture.** Scoring reads only from `fixtures/`, and the
+  tests and CI need no recordings. None of them spend. Only `record.py` / `record_stream.py` (and `pytest -m
   live`) hit provider APIs.
 - Hard cap of **90 minutes** of billed audio per invocation without `--force`
   (`config.MAX_BILLED_AUDIO_SECONDS`). Streaming is real-time paced, so wall-clock ≈

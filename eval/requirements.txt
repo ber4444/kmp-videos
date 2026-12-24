@@ -1,8 +1,9 @@
-jiwer
-whisper-normalizer
-websockets
-httpx
-pytest
-pydantic
-sacrebleu
-soniox>=2.8,<3
+# Pinned: a newer whisper-normalizer moves WER by about 0.001 on the same recordings.
+jiwer==4.0.0
+whisper-normalizer==0.1.14
+websockets==16.1.1
+httpx==0.28.1
+pytest==9.1.1
+pydantic==2.13.4
+sacrebleu==2.6.0
+soniox==2.8.0
