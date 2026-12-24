@@ -2,9 +2,9 @@
 
 A reproducible, pytest-driven harness that scores **Deepgram** and **Soniox** against
 a domain-specific golden set of event-stream audio, producing a per-provider
-[`reports/scorecard.md`](reports/scorecard.md): batch accuracy (WER/CER), domain-term
-recall (Entity F1), keyterm-boosting impact, and real-time streaming realism (flicker
-+ finalization latency).
+`reports/scorecard.md` ([committed v5 snapshot](snapshots/v5/scorecard.md)): batch
+accuracy (WER/CER), domain-term recall (Entity F1), keyterm-boosting impact, and
+real-time streaming realism (flicker + finalization latency).
 
 ## Setup
 
@@ -160,12 +160,17 @@ same-engine bonus, priced at +19.4 (hu) and +18.1 (ru) by
 flicker by 0.000 — the translated arm never flickers, because Soniox sends translated tokens
 only as final.
 
-## Current headline (real run)
+## Provider headline (real run, Soniox v5)
 
 Deepgram is **meaningfully worse than Soniox** on this material — ~45% higher normalized
 WER (0.350 vs 0.242) and much lower Entity F1 (0.49 vs 0.77), i.e. it misses the domain
 vocabulary far more often. Keyterm boosting narrows the gap on individual clips but does
-not close it. See [`reports/scorecard.md`](reports/scorecard.md) for the full breakdown.
+not close it. See the [v5 scorecard](snapshots/v5/scorecard.md) for the full breakdown.
+
+Those Soniox numbers are from v5, which the vendor scheduled for retirement on December 15, 2026.
+On the same 21 clips, **Soniox v6 batch is worse**: normalized WER 0.268 and Entity F1 0.680.
+Streaming WER improves slightly (0.309 → 0.293). Deepgram was not re-recorded. See the
+[vendor refresh measurements](VENDOR_REFRESH_RESULTS_2026.md).
 
 ## Model refresh recording
 

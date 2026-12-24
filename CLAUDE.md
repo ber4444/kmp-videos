@@ -34,6 +34,7 @@ wiring is by constructor (`rememberMainViewModel()` in `App.kt`).
 ./gradlew :mediakit:testAndroidHostTest :composeApp:testAndroidHostTest
 ./gradlew :mediakit:apiCheck
 ./gradlew -PserverOnly=true :server:test     # no Android SDK needed
+(cd eval && python -m pytest tests -q)       # needs eval/requirements.txt; offline, no keys
 
 # More tests
 ./gradlew :mediakit:jvmTest                  # fastest loop for SDK logic
