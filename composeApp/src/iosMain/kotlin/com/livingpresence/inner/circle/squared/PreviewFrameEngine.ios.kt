@@ -65,13 +65,17 @@ internal class PreviewFrameEngine {
      * it was a bare `/live/eventN/playlist.m3u8?DVR` path and no frame ever
      * appeared. [eventNumber] only keys the disk cache.
      *
-     * [patience] says how long a capture may take; see [FramePatience].
+     * [patience] says how long a capture may take; see [FramePatience]. Without
+     * [mayDownload], only a frame saved earlier is returned. [onTimeout] is called if the
+     * frame didn't come in time, as opposed to a stream that can't be played.
      */
     suspend fun getFrame(
         eventNumber: Int,
         timeMs: Long,
         streamUrl: String,
         patience: FramePatience = FramePatience.SCRUB_PREVIEW,
+        mayDownload: Boolean = true,
+        onTimeout: () -> Unit = {},
     ): ImageBitmap? = withContext(Dispatchers.IO) {
         val fileUrl = cacheDir.URLByAppendingPathComponent("${eventNumber}_${timeMs}.jpg")!!
 
@@ -79,8 +83,12 @@ internal class PreviewFrameEngine {
             NSData.dataWithContentsOfURL(fileUrl)?.toImageBitmap()?.let { return@withContext it }
         }
 
+        if (!mayDownload) return@withContext null
+
         val capture = suspend {
-            firstCapturedFrame(frameCandidates(streamUrl)) { url -> captureFrame(url, timeMs, patience.timeout) }
+            firstCapturedFrame(frameCandidates(streamUrl)) { url ->
+                captureFrame(url, timeMs, patience.timeout).also { if (it == FrameCapture.TimedOut) onTimeout() }
+            }
         }
         val queue = patience.queue
         val image = (if (queue != null) queue.withPermit { capture() } else capture())

@@ -88,7 +88,8 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 // then, so the rate reads zero.
 - (BOOL)hasGivenUp;
 // Loads the stream afresh and plays on from the same position, whatever state the
-// item is in. With a ladder, the player plays that from now on, as it does after
+// item is in. If the viewer has moved and AVPlayer hasn't got there yet, that is where
+// they moved to, here and in every other reload. With a ladder, the player plays that from now on, as it does after
 // -loadMultivariantPlaylist:. Without one it loads what it had.
 - (void)reloadWithLadder:(nullable NSString *)playlist;
 // Asked at every reload: YES for the live edge, NO for the position it was at, which is
@@ -150,8 +151,9 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 - (void)seekToTime:(CMTime)time;
 // YES from -seekToTime: until AVPlayer has finished that seek (or the newest of
 // several). Meanwhile -currentTime and the time observer can still report the
-// position from before it, which a slider must not follow. Gives up after 15 s, in
-// case AVPlayer never calls back.
+// position from before it, which a slider must not follow. Without a connection that
+// lasts until the stream is loaded again, which goes to the seek's target. Once
+// playback runs it gives up after 15 s, in case AVPlayer never calls back.
 - (BOOL)isSeeking;
 
 // Periodic time observation (pass nil for queue to use the main queue).

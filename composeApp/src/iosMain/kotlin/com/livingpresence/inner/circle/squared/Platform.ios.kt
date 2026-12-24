@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
@@ -297,9 +298,34 @@ internal actual fun PlatformPlayerScreen(
                 val mayRestoreQuality = streamsLadder &&
                     recovery.state == RecoveryState.IDLE &&
                     !bridge.isAudioOnly()
-                if (mayRestoreQuality && qualityRestorer.update(sample, bridge.bytesTransferred())) {
-                    println("player: the link is fast again after a dropout; reloading for the tier it had")
-                    bridge.reloadWithLadder(null)
+                val videoTiers = renditions.orEmpty().filter { !it.isAudioOnly }.sortedBy { it.bandwidthBitsPerSecond }
+                val restoreStep = if (mayRestoreQuality) {
+                    qualityRestorer.update(
+                        sample,
+                        bridge.bytesTransferred(),
+                        lowestVideoTier = videoTiers.firstOrNull()?.bandwidthBitsPerSecond?.toDouble(),
+                    )
+                } else {
+                    RestoreStep.NONE
+                }
+                when (restoreStep) {
+                    RestoreStep.NONE -> Unit
+                    RestoreStep.RELOAD -> {
+                        println("player: the link is fast again after a dropout; reloading for the tier it had")
+                        bridge.reloadWithLadder(null)
+                    }
+                    // Next to the player, on a client of its own: a connection from before the
+                    // dropout may be dead. The second tier's segments are big enough to time.
+                    RestoreStep.MEASURE_LINK -> launch {
+                        val client = createHttpClient()
+                        try {
+                            val rate = client.measureLink(videoTiers[videoTiers.lastIndex.coerceAtMost(1)].chunklistUri)
+                            println("player: sound only after dropouts; the link carries ${rate.toLong()} bps")
+                            qualityRestorer.linkMeasured(rate)
+                        } finally {
+                            client.close()
+                        }
+                    }
                 }
                 val notice = when (recovery.state) {
                     RecoveryState.IDLE -> slowLink.notice
@@ -349,6 +375,7 @@ internal actual fun PlatformPlayerScreen(
     }
 
     val engine = remember { PreviewFrameEngine() }
+    val previewGate = remember(url) { ScrubPreviewGate() }
     // The frame and the position it was captured at, kept together: a frame shows only
     // under its own time (#184).
     var preview by remember(url) { mutableStateOf<ScrubPreviewFrame?>(null) }
@@ -365,12 +392,21 @@ internal actual fun PlatformPlayerScreen(
     
     LaunchedEffect(isScrubbing, previewPositionMs) {
         if (!isScrubbing || durationMs <= 0L || eventNumber == null) {
+            if (!isScrubbing) previewGate.dragEnded()
             preview = null
             return@LaunchedEffect
         }
         // The played URL, not the configured default: a concert or review
         // account is issued no host, so only this URL says where `_160p` lives.
-        val frame = engine.getFrame(eventNumber, previewPositionMs, url)
+        var timedOut = false
+        val frame = engine.getFrame(
+            eventNumber,
+            previewPositionMs,
+            url,
+            mayDownload = previewGate.mayDownload(bridge.indicatedBitRate(), renditions),
+            onTimeout = { timedOut = true },
+        )
+        if (timedOut) previewGate.timedOut()
         preview = frame?.let { ScrubPreviewFrame(previewPositionMs, it) }
     }
     

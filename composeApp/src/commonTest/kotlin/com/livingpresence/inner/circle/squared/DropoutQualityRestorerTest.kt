@@ -9,12 +9,18 @@ class DropoutQualityRestorerTest {
     private val p720 = 1_059_712.0
     private val p360 = 600_000.0
     private val p160 = 288_000.0
+    private val audio = 51_000.0
 
     /** The player at [nowMs] on [tier], and the restorer's answer. */
     private class Driver(private val restorer: DropoutQualityRestorer) {
         var bytes = 0.0
         var nowMs = 0L
         var reloads = 0
+        var measurements = 0
+
+        /** What a measurement of the link finds, a second after it is asked for. */
+        var linkBps = 0.0
+        private var answerAtMs: Long? = null
 
         /** Plays for [ms] at 4 Hz, downloading at [bps] (0 for a cut link). */
         fun play(ms: Long, tier: Double, bps: Double, stalled: Boolean = false, bufferAhead: Double = 10.0) {
@@ -31,9 +37,20 @@ class DropoutQualityRestorerTest {
                     indicatedBitrate = tier,
                     bufferedAheadSeconds = bufferAhead,
                 )
-                if (restorer.update(sample, bytes)) {
-                    reloads += 1
-                    bytes = 0.0
+                if (answerAtMs?.let { nowMs >= it } == true) {
+                    answerAtMs = null
+                    restorer.linkMeasured(linkBps)
+                }
+                when (restorer.update(sample, bytes, lowestVideoTier = 288_000.0)) {
+                    RestoreStep.RELOAD -> {
+                        reloads += 1
+                        bytes = 0.0
+                    }
+                    RestoreStep.MEASURE_LINK -> {
+                        measurements += 1
+                        answerAtMs = nowMs + 1_000
+                    }
+                    RestoreStep.NONE -> Unit
                 }
             }
         }
@@ -124,13 +141,62 @@ class DropoutQualityRestorerTest {
             videoFrameRate = 30f, indicatedBitrate = tier, bufferedAheadSeconds = 10.0,
         )
         var bytes = 0.0
-        repeat(40) { now += 250; bytes += 90_000.0; assertFalse(restorer.update(sample(true, p720), bytes)) }
+        repeat(40) { now += 250; bytes += 90_000.0; assertEquals(RestoreStep.NONE, restorer.update(sample(true, p720), bytes)) }
         // Paused for 10 s, with downloads stopped.
-        repeat(40) { now += 250; assertFalse(restorer.update(sample(false, p720), bytes)) }
+        repeat(40) { now += 250; assertEquals(RestoreStep.NONE, restorer.update(sample(false, p720), bytes)) }
         // The first sample after Play brings no bytes yet, and a step down follows.
-        var reloaded = restorer.update(sample(true, p720), bytes)
-        repeat(40) { now += 250; bytes += 90_000.0; reloaded = reloaded || restorer.update(sample(true, p360), bytes) }
+        var reloaded = restorer.update(sample(true, p720), bytes) == RestoreStep.RELOAD
+        repeat(40) { now += 250; bytes += 90_000.0; reloaded = reloaded || restorer.update(sample(true, p360), bytes) == RestoreStep.RELOAD }
         assertFalse(reloaded, "a pause is not a dropout")
         assertTrue(bytes > 0)
+    }
+
+    /** Four cuts of 5 s, 12 s apart: one reload after the first, then down to sound only. */
+    private fun Driver.repeatedCuts() {
+        play(10_000, p720, bps = 8_000_000.0)
+        play(5_000, p720, bps = 0.0)
+        play(12_000, p360, bps = 8_000_000.0)
+        assertEquals(1, reloads, "the first cut is the ordinary case")
+        play(1_000, p720, bps = 8_000_000.0)
+        play(5_000, p720, bps = 0.0)
+        play(12_000, p360, bps = 600_000.0)
+        play(5_000, p360, bps = 0.0)
+        play(12_000, p160, bps = 600_000.0)
+        play(5_000, p160, bps = 0.0)
+    }
+
+    @Test
+    fun soundOnlyAfterRepeatedCutsReloadsOnceTheLinkIsMeasuredFast() {
+        val driver = Driver(DropoutQualityRestorer())
+        driver.linkBps = 5_000_000.0
+        driver.repeatedCuts()
+        // Fetched one small segment at a time, sound reads as a slow link on a fast one.
+        driver.play(60_000, audio, bps = 650_000.0, bufferAhead = 120.0)
+        assertEquals(2, driver.reloads)
+        assertEquals(1, driver.measurements)
+    }
+
+    @Test
+    fun soundOnlyOnALinkTooSlowForVideoNeverReloads() {
+        val driver = Driver(DropoutQualityRestorer())
+        driver.linkBps = 300_000.0
+        driver.repeatedCuts()
+        driver.play(300_000, audio, bps = 100_000.0)
+        assertEquals(1, driver.reloads, "only the one after the first cut")
+        assertTrue(driver.measurements in 5..15, "measured ${driver.measurements} times in 5 minutes")
+        // However long that took, the picture comes back once the link does.
+        driver.linkBps = 5_000_000.0
+        driver.play(25_000, audio, bps = 650_000.0)
+        assertEquals(2, driver.reloads)
+    }
+
+    @Test
+    fun soundOnlyWithNoDropoutIsLeftToAVPlayer() {
+        val driver = Driver(DropoutQualityRestorer())
+        driver.linkBps = 5_000_000.0
+        driver.play(10_000, p720, bps = 3_000_000.0)
+        driver.play(60_000, audio, bps = 100_000.0)
+        assertEquals(0, driver.reloads)
+        assertEquals(0, driver.measurements)
     }
 }
