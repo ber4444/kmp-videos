@@ -188,7 +188,7 @@ WER (0.350 vs 0.242) and much lower Entity F1 (0.49 vs 0.77), i.e. it misses the
 vocabulary far more often. Keyterm boosting narrows the gap on individual clips but does
 not close it. See the [v5 scorecard](snapshots/v5/scorecard.md) for the full breakdown.
 
-Those Soniox numbers are from v5, which the vendor scheduled for retirement on December 15, 2026.
+Those Soniox numbers are from v5, which Soniox retires on February 1, 2027. The app moved to v6 in December 2026.
 On the same 21 clips, **Soniox v6 batch is worse**: normalized WER 0.268 and Entity F1 0.680.
 Streaming WER improves slightly (0.309 → 0.293). Deepgram was not re-recorded. See the
 [vendor refresh measurements](VENDOR_REFRESH_RESULTS_2026.md).

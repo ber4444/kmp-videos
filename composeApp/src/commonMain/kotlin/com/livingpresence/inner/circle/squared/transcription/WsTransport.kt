@@ -29,7 +29,7 @@ internal interface WsSession {
 /**
  * Platform seam for the websocket transport. Native targets use Ktor (which can set
  * the `Authorization` header); the browser can't set custom handshake headers, so the
- * web target uses a raw `WebSocket` that can carry the auth `token` subprotocol instead.
+ * web target uses a raw `WebSocket` that carries the key in its subprotocols instead.
  */
 internal interface WsTransport {
     /**
@@ -52,9 +52,22 @@ internal interface WsTransport {
 internal expect fun createWsTransport(): WsTransport
 
 /**
+ * The handshake headers a transport that can set headers should send. [subprotocols] carry the
+ * same key for browsers, so they are offered only when there are no [headers]: Soniox rejects a
+ * connection that sends its key both ways.
+ */
+internal fun nativeHandshakeHeaders(
+    headers: Map<String, String>,
+    subprotocols: List<String>,
+): Map<String, String> = when {
+    headers.isNotEmpty() || subprotocols.isEmpty() -> headers
+    else -> mapOf("Sec-WebSocket-Protocol" to subprotocols.joinToString(", "))
+}
+
+/**
  * Ktor-backed transport used by the native (Android/iOS) targets. Applies [headers]
- * (e.g. `Authorization`) to the handshake; also offers [subprotocols] via the
- * `Sec-WebSocket-Protocol` header for servers that accept subprotocol auth.
+ * (e.g. `Authorization`) to the handshake, falling back to [subprotocols] — see
+ * [nativeHandshakeHeaders].
  */
 internal class KtorWsTransport : WsTransport {
 
@@ -69,8 +82,7 @@ internal class KtorWsTransport : WsTransport {
     ): String? {
         var reason: String? = null
         client.webSocket(urlString = url, request = {
-            headers.forEach { (k, v) -> header(k, v) }
-            if (subprotocols.isNotEmpty()) header("Sec-WebSocket-Protocol", subprotocols.joinToString(", "))
+            nativeHandshakeHeaders(headers, subprotocols).forEach { (k, v) -> header(k, v) }
         }) {
             // Captured so the object below can call the session's own close() without
             // recursing into its override of the same name.

@@ -65,7 +65,9 @@ before `feedPcm` (reuse the anti-aliased resampler already in `TranscriptionEngi
   JSON: `channel.alternatives[0].transcript` + top-level `is_final`. Finish by sending
   text frame `{"type":"CloseStream"}`.
 - **Soniox** (`wss://stt-rt.soniox.com/transcribe-websocket`, verify current host in
-  docs): first send a JSON **config** frame `{api_key, model:"stt-rt-v5",
+  docs): authenticate the connection with `Authorization: Bearer <KEY>`, or in a browser with
+  the subprotocols `["soniox-api-key", <KEY>]`, never both. Then send a JSON **config** frame
+  `{model:"stt-rt-v6",
   audio_format:"pcm_s16le", sample_rate:16000, num_channels:1, language_hints, ...}`,
   then stream PCM16 binary frames. Receive JSON `{tokens:[{text,is_final,...}]}`.
   Finish by sending `{"type":"finalize"}` then an empty frame to close. The config frame
@@ -407,7 +409,7 @@ dropdown (`CaptionLanguageMenu`, commonMain, next to the other player controls):
   told the target in the config frame that opens the socket, and the real-time protocol has no
   message to retarget a running session — confirmed against Soniox's docs and against Soniox's
   own Pipecat integration, which does the identical full reconnect for any settings change
-  outside speaker-diarization formatting. This is a `stt-rt-v5` protocol limit, not a shortcut
+  outside speaker-diarization formatting. This is a `stt-rt-v6` protocol limit, not a shortcut
   taken here, so there is nothing to fix on this side. `CaptionLanguage.deviceTarget()` still
   picks the default row, and nothing else reads it any more.
 - **The selection persists across videos and app launches** — a deliberate reversal of this

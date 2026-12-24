@@ -44,7 +44,7 @@ has no full app context. Do not equate those rows with the quality of shipped ca
 Historical batch fixtures lack embedded model IDs; the v5 attribution follows the
 previous provider code. Their recording configurations are not fully preserved.
 Streaming recognition fixtures explicitly name their model. V5 requests will route to
-v6 after the vendor's December 15, 2026 retirement, so preserve the old fixtures rather
+v6 after the vendor's February 1, 2027 retirement, so preserve the old fixtures rather
 than trying to reconstruct a v5 baseline later.
 
 Translation uses `stt-async-v6`, one-way HU/RU translation, and either no context or the

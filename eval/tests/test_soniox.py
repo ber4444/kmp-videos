@@ -35,7 +35,11 @@ def test_batch_records_model_and_only_boosts_when_requested(monkeypatch, boost):
 
 def test_stream_control_tokens_do_not_become_caption_words(monkeypatch):
     def stream(url, wav_path, on_message, **kwargs):
-        assert json.loads(kwargs["init_message"])["model"] == "stt-rt-v6"
+        start = json.loads(kwargs["init_message"])
+        assert start["model"] == "stt-rt-v6"
+        # Soniox refuses keys sent only in the start message from 15 January 2027.
+        assert "api_key" not in start
+        assert kwargs["headers"] == {"Authorization": "Bearer offline-test"}
         on_message({"tokens": [
             {"text": "Apollo", "is_final": True, "start_ms": 100},
             {"text": "<end>", "is_final": True},
