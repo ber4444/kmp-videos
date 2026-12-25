@@ -78,7 +78,7 @@ cd iosApp && xcodegen generate                                # open ICSApp.xcod
 | `:mediakit` | The pure-Kotlin playback SDK: HLS parsing, ladder synthesis, rendition probing ([README](mediakit/README.md)) |
 | `:server` | The token and feed-policy service on Fly.io ([README](server/README.md)) |
 | `iosApp/` | The SwiftUI host, generated from [`project.yml`](iosApp/project.yml) |
-| `eval/` | The caption-provider eval harness ([README](eval/README.md)) |
+| `eval/` | The tests that chose the caption engine ([README](eval/README.md)) |
 | `e2e/` | A Playwright smoke test for the wasm build |
 
 ## Documentation
@@ -87,7 +87,7 @@ cd iosApp && xcodegen generate                                # open ICSApp.xcod
 - [Building and releasing](docs/building.md), [App Store release notes](docs/app-store-release-notes.md), [TestFlight review notes](docs/testflight-review-notes.md)
 - [Android XR](docs/android-xr.md)
 - [ADR 0001: cloud streaming ASR for live captions](docs/adr/0001-cloud-streaming-asr-for-live-captions.md)
-- Caption evals: [harness and methodology](eval/README.md), [current scorecard](eval/snapshots/v5/scorecard.md), [2026 vendor refresh](eval/VENDOR_REFRESH_2026.md) and [its measurements](eval/VENDOR_REFRESH_RESULTS_2026.md), [native ASR helpers](eval/native/README.md)
+- Caption engine tests: [what they found](eval/README.md), and [the scores and how to run them](eval/METHODOLOGY.md)
 - Plans: [live captions](docs/live-captions-plan.md), [CarPlay](docs/carplay-plan.md), [X sign-in](docs/x-login-plan.md) (not started). Open work is tracked in [issues](https://github.com/ber4444/kmp-videos/issues)
 - CI and releases: [`build.yml`](.github/workflows/build.yml), [`codeql.yml`](.github/workflows/codeql.yml), [`codemagic.yaml`](codemagic.yaml)
 
