@@ -33,6 +33,7 @@ class PlayerStateTest {
 
     private val player = FakePlayer()
     private lateinit var state: PlayerState
+    private var soundOnly = false
 
     @Before
     fun setUp() = LostLink.over()
@@ -106,13 +107,36 @@ class PlayerStateTest {
     }
 
     @Test
+    fun soundOnlySaysSoUnlessNothingPlaysAtAll() = runComposeUiTest {
+        openPlayer()
+        soundOnly = true
+        playFor(1_000)
+        assertEquals(SlowLinkNotice.SOUND_ONLY, notice())
+
+        player.now(Player.STATE_BUFFERING)
+        mainClock.advanceTimeBy(3_000)
+        assertEquals(SlowLinkNotice.WAITING, notice(), "the sound has stopped too")
+        LostLink.lost()
+        assertEquals(SlowLinkNotice.RECONNECTING, notice())
+    }
+
+    @Test
+    fun soundOnlySaysSoEvenIfThePictureNeverCame() = runComposeUiTest {
+        player.size = VideoSize.UNKNOWN
+        openPlayer()
+        soundOnly = true
+        playFor(1_000)
+        assertEquals(SlowLinkNotice.SOUND_ONLY, notice())
+    }
+
+    @Test
     fun theErrorOverlaySpeaksForItself() = runComposeUiTest {
         openPlayer()
         playFor(1_000)
         player.now(Player.STATE_BUFFERING)
         mainClock.advanceTimeBy(3_000)
-        assertEquals(SlowLinkNotice.NONE, state.linkNotice(linkLost = false, hasFailed = true))
-        assertEquals(SlowLinkNotice.NONE, state.linkNotice(linkLost = true, hasFailed = true))
+        assertEquals(SlowLinkNotice.NONE, state.linkNotice(linkLost = false, soundOnly = true, hasFailed = true))
+        assertEquals(SlowLinkNotice.NONE, state.linkNotice(linkLost = true, soundOnly = true, hasFailed = true))
     }
 
     @Test
@@ -174,7 +198,7 @@ class PlayerStateTest {
         mainClock.advanceTimeBy(ms)
     }
 
-    private fun notice() = state.linkNotice(linkLost = LostLink.isLost.value, hasFailed = false)
+    private fun notice() = state.linkNotice(linkLost = LostLink.isLost.value, soundOnly = soundOnly, hasFailed = false)
 
     /** Says it is in whatever state [now] puts it in. */
     private class FakePlayer : StubPlayer() {

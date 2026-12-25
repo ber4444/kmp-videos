@@ -12,6 +12,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import io.ktor.client.HttpClient
@@ -92,6 +93,8 @@ internal class PlaybackService : MediaLibraryService() {
         )
         // A lost connection doesn't end playback: the player waits for it to come back.
         val lostLinkPolicy = LostLinkPolicy()
+        // The one the player would take by itself, named because the sound-only fallback reads it.
+        val bandwidthMeter = DefaultBandwidthMeter.getSingletonInstance(this)
         val player = ExoPlayer.Builder(this)
             // A custom RenderersFactory taps decoded PCM (via a TeeAudioProcessor)
             // without touching playback, and leaves the built-in text renderer
@@ -103,6 +106,7 @@ internal class PlaybackService : MediaLibraryService() {
                 TranscriptionRenderersFactory(this, CaptionAudioRouter.get().asPcmTapSink()),
             )
             .setTrackSelector(trackSelector)
+            .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(MemoryGovernor.adaptiveLoadControl(this))
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -203,10 +207,20 @@ internal class PlaybackService : MediaLibraryService() {
             player.followCarConnection(CarProjection.connected, callback::onCarConnected)
         }
 
-        // While the player screen can't be seen, play only the audio. Here rather than in the
-        // screen, whose activity may be destroyed as soon as it is hidden.
+        // While the player screen can't be seen, or the link can't carry a picture, play only the
+        // audio. Here rather than in the screen, whose activity may be destroyed as soon as it
+        // is hidden.
         serviceScope.launch {
-            player.followPlayerScreen(PlayerScreenStream.state, CarProjection.connected, itemResolver::resolveLadder)
+            player.followPlayerScreen(
+                screen = PlayerScreenStream.state,
+                inCar = CarProjection.connected,
+                link = LinkGauge(
+                    estimate = bandwidthMeter::getBitrateEstimate,
+                    // Off the main thread: it reads a whole playlist, a long one for a long event.
+                    measure = { chunklist -> withContext(Dispatchers.IO) { client.measureLink(chunklist) } },
+                ),
+                resolve = itemResolver::resolveLadder,
+            )
         }
 
         // Does nothing unless the build was made with -PplaybackMeter=true.

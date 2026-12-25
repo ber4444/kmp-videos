@@ -27,8 +27,8 @@ import androidx.compose.ui.unit.dp
  * stream (see [GiveUpRecovery]).
  *
  * On Android, ExoPlayer has stalled in the same way, or it is waiting for a lost connection
- * (`LostLinkPolicy`). It never plays the audio-only tier from a ladder that also lists video,
- * so there is no "sound only" there.
+ * (`LostLinkPolicy`), or the link is too slow for a picture and the app has swapped the ladder
+ * for its sound (`SoundOnlyFallback`).
  */
 @Composable
 internal fun SlowConnectionNotice(notice: SlowLinkNotice, modifier: Modifier = Modifier) {
