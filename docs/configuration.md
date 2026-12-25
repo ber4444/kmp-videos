@@ -66,7 +66,8 @@ IDs, their offline fallback leaves out member downloads, and they never run capt
 says when the next videos will be available, from the start times `:server` gives at
 `GET /v1/concerts/upcoming`. When it can't get them, the page simply has no note. From 10 minutes
 before a start time to half an hour after it, the page asks for the list again every minute, so a
-concert appears without a refresh.
+concert appears without a refresh. "No events available" means that the list was read and has nothing
+on it: when it can't be read, the page shows an error with a Retry button.
 
 The service is a dependency of playback, not just of captions. The apps tell an outage from an
 eviction: a `403` clears the stored session, while an unreachable service, or a `503` when Discord
