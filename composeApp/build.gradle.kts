@@ -1,5 +1,6 @@
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
-import java.security.MessageDigest
+import org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrLink
+import org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenExec
 import java.util.Properties
 
 plugins {
@@ -368,31 +369,16 @@ compose.resources {
     packageOfResClass = "com.livingpresence.inner.circle.squared.generated.resources"
 }
 
-// Cache-bust the fixed-name composeApp.js in the generated index.html. Browsers cache
-// it aggressively (it has no content hash in its name), so after a rebuild a plain
-// reload can run a stale bundle. After each web distribution we append a content-hash
-// query (?v=<hash>) to the <script src>, so the browser refetches only when the bundle
-// actually changed.
-tasks.matching {
-    it.name.matches(Regex("wasmJsBrowser(Development|Production)ExecutableDistribution"))
-}.configureEach {
-    val variantDir = if (name.contains("Development")) "developmentExecutable" else "productionExecutable"
-    val distDir = layout.buildDirectory.dir("dist/wasmJs/$variantDir")
-    doLast {
-        val dir = distDir.get().asFile
-        val indexHtml = dir.resolve("index.html")
-        val jsFile = dir.resolve("composeApp.js")
-        if (!indexHtml.exists() || !jsFile.exists()) return@doLast
-        val hash = MessageDigest.getInstance("SHA-256")
-            .digest(jsFile.readBytes())
-            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-            .take(10)
-        val marker = "src=\"./composeApp.js\""
-        val text = indexHtml.readText()
-        if (marker in text) {
-            indexHtml.writeText(text.replace(marker, "src=\"./composeApp.js?v=$hash\""))
-        }
-    }
+// The optimize task runs Binaryen on the .wasm, then copies the JavaScript beside it, which
+// holds the code of every @JsFun. The Kotlin plugin (2.4.21) declares only the .wasm as its
+// input. A change to that JavaScript alone can leave the .wasm as it was, and then the task
+// counted as up to date: the build reported success and packaged the old code, which
+// tools/deploy_web.sh would have published. So declare the whole folder it copies.
+tasks.withType<BinaryenExec>().configureEach {
+    val linkTask = tasks.named<KotlinJsIrLink>(name.removeSuffix("Optimize"))
+    inputs.files(linkTask.flatMap { it.destinationDirectory })
+        .withPropertyName("filesCopiedBesideTheWasm")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 dependencies {
