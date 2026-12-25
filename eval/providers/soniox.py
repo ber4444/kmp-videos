@@ -125,7 +125,7 @@ class SonioxProvider(Provider):
         scorecard replays the fixture it writes.
 
         This is deliberately a mirror of `SonioxClient.kt`, not a cleaner reimplementation:
-        the candidate `stt-rt-v6` model, the same one-way translation block, the same session
+        the same `stt-rt-v6` model, the same one-way translation block, the same session
         `context`, and the same token selection. Soniox sends the original *and* the
         translation over one socket, distinguished only by `translation_status`, so the app
         keeps the translated tokens and drops the rest — score anything else and the number
@@ -137,7 +137,6 @@ class SonioxProvider(Provider):
 
         url = "wss://stt-rt.soniox.com/transcribe-websocket"
         config_obj = {
-            "api_key": api_key,
             "model": "stt-rt-v6",
             "audio_format": "pcm_s16le",
             "sample_rate": 16000,
@@ -186,6 +185,7 @@ class SonioxProvider(Provider):
 
         duration_s = run_ws_stream(
             url, wav_path, on_message,
+            headers={"Authorization": f"Bearer {api_key}"},
             init_message=json.dumps(config_obj),
             close_message="",  # empty text frame signals end-of-audio to Soniox
         )
@@ -196,8 +196,7 @@ class SonioxProvider(Provider):
             final_words=state["final_words"],
             audio_duration_s=duration_s,
             model=f"stt-rt-v6+translate:{target_lang}",
-            # Everything but the key, so the fixture says what produced it.
-            session_config={k: v for k, v in config_obj.items() if k != "api_key"},
+            session_config=config_obj,  # so the fixture says what produced it
         )
 
     def _transcribe_stream_live(self, wav_path: str) -> StreamResult:
@@ -207,7 +206,6 @@ class SonioxProvider(Provider):
 
         url = "wss://stt-rt.soniox.com/transcribe-websocket"
         config = json.dumps({
-            "api_key": api_key,
             "model": STREAM_MODEL,
             "audio_format": "pcm_s16le",
             "sample_rate": 16000,
@@ -247,6 +245,7 @@ class SonioxProvider(Provider):
 
         duration_s = run_ws_stream(
             url, wav_path, on_message,
+            headers={"Authorization": f"Bearer {api_key}"},
             init_message=config,
             close_message="",  # empty text frame signals end-of-audio to Soniox
         )

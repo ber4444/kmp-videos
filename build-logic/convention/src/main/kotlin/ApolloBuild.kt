@@ -10,7 +10,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
  * - JDK 21: `gradle/gradle-daemon-jvm.properties` (regenerate with
  *   `./gradlew updateDaemonJvm --jvm-version=21`), every `setup-java` step in
  *   `.github/workflows/` (the store release workflows included), the
- *   `server/Dockerfile` base images, and this build's own `jvmToolchain` in
+ *   `JAVA_HOME_21_arm64` that the `ios` job and `ios-testflight.yml` take there,
+ *   the `server/Dockerfile` base images, and this build's own `jvmToolchain` in
  *   `build-logic/convention/build.gradle.kts`.
  * - iOS deploys to 16.0, set in `iosApp/project.yml`.
  */

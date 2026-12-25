@@ -114,11 +114,16 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
+      # The runner image's own JDK 21, not setup-java. v6 looks for it in an "aarch64"
+      # folder and the image keeps it in "arm64", so every run downloaded another copy,
+      # and the job failed when Adoptium took its download API offline (December 24,
+      # 2026). The Linux jobs find theirs.
+      - name: Use the runner's JDK 21
+        run: |
+          jdk="${JAVA_HOME_21_arm64:?this runner image has no JDK 21}"
+          "$jdk/bin/java" -version
+          echo "JAVA_HOME=$jdk" >> "$GITHUB_ENV"
+          echo "$jdk/bin" >> "$GITHUB_PATH"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.time.Instant
 
 private const val DEFAULT_VIDEO_LOAD_ERROR = "Unable to load videos"
 
@@ -26,6 +27,8 @@ internal data class MainUiState(
      * refusal with downloads.
      */
     val isFeedRefused: Boolean = false,
+    /** When the next concerts start. Always empty for the member feed. */
+    val upcomingConcerts: List<Instant> = emptyList(),
 )
 
 internal class MainViewModel(
@@ -38,6 +41,9 @@ internal class MainViewModel(
 
     /** The load in flight, so a forced refresh can supersede it. */
     private var loadJob: Job? = null
+
+    /** The request for the next concerts' dates, apart from [loadJob] so neither waits for the other. */
+    private var upcomingJob: Job? = null
 
     init {
         videoRepository.feedSource = initialFeedSource
@@ -84,10 +90,22 @@ internal class MainViewModel(
     fun clearFeed() {
         loadJob?.cancel()
         loadJob = null
+        upcomingJob?.cancel()
+        upcomingJob = null
         videoRepository.feedSource = FeedSource.DISCORD
         FeedConfig.streamHost = ""
         PublishedFeed.clear()
         _uiState.value = MainUiState()
+    }
+
+    /** Refreshes the next concerts' dates. A failure keeps the ones already shown. */
+    private fun loadUpcomingConcerts() {
+        upcomingJob?.cancel()
+        if (_uiState.value.feedSource != FeedSource.CONCERTS) return
+        upcomingJob = viewModelScope.launch {
+            val dates = videoRepository.loadUpcomingConcerts() ?: return@launch
+            _uiState.update { it.copy(upcomingConcerts = dates) }
+        }
     }
 
     private fun loadVideos(forceRefresh: Boolean = false) {
@@ -102,6 +120,7 @@ internal class MainViewModel(
         // just-connected account looking at the feed built before anyone was
         // signed in, which for a restricted account is the wrong feed entirely.
         loadJob?.cancel()
+        loadUpcomingConcerts()
 
         _uiState.update {
             it.copy(

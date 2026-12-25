@@ -41,7 +41,7 @@ import kotlin.time.TimeSource
  *
  * The transport ([WsTransport]) is platform-specific — Ktor on native, a raw browser
  * `WebSocket` on web — so subclasses declare auth as [headers] (used where the platform
- * can set them) plus [subprotocols] (used by the browser transport for `token` auth),
+ * can set them) plus [subprotocols] (used by the browser transport),
  * and never touch the socket directly.
  *
  * **Credentials are resolved per session, and [apiKey] suspends.** The app no longer
@@ -91,7 +91,7 @@ internal abstract class WebSocketTranscriber internal constructor(
     /** Handshake headers (e.g. `Authorization`). Ignored by the browser transport. */
     protected open fun headers(apiKey: String): Map<String, String> = emptyMap()
 
-    /** WebSocket subprotocols (e.g. Deepgram's `["token", key]`). Used by the browser transport. */
+    /** WebSocket subprotocols (e.g. Deepgram's `["token", key]`), for transports that can't set [headers]. */
     protected open fun subprotocols(apiKey: String): List<String> = emptyList()
 
     /** Parses one inbound text frame and feeds the [accumulator]. */

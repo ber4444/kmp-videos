@@ -5,10 +5,15 @@ import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.ExtraVideoCatalog
 import com.livingpresence.mediakit.MediaKitConfig
 import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlin.time.Instant
 
 /**
  * Adapter that exposes the feed to the app's ViewModel: the numbered events from
@@ -28,6 +33,7 @@ import kotlinx.coroutines.sync.withLock
 internal open class VideoRepository(
     private val httpClient: HttpClient,
     private val policyClient: FeedPolicyClient? = null,
+    private val json: Json = Json { ignoreUnknownKeys = true },
 ) {
 
     var feedSource: FeedSource = FeedSource.DISCORD
@@ -73,6 +79,19 @@ internal open class VideoRepository(
         val loadedExtras = extraVideos.await()
         probed.await() + if (source == FeedSource.CONCERTS) loadedExtras.asConcerts() else loadedExtras
     }
+
+    /**
+     * When the next concerts start, or null when that could not be read. Never throws:
+     * the dates are a note beside the concerts, and must not cost anyone the concerts.
+     */
+    open suspend fun loadUpcomingConcerts(): List<Instant>? = runCatching {
+        val response = httpClient.get(FeedConfig.upcomingConcertsUrl)
+        if (response.status.isSuccess()) {
+            json.decodeFromString<UpcomingConcertDates>(response.bodyAsText()).instants()
+        } else {
+            null
+        }
+    }.getOrNull()
 
     /** Just the event numbers, for any call site that still needs them. */
     open suspend fun getAvailableVideos(): List<Int> = loadEvents().map { it.eventNumber }
