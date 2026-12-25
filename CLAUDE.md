@@ -74,7 +74,8 @@ Toolchain: **JDK 21 everywhere, one version.** The Gradle daemon
 (`gradle/gradle-daemon-jvm.properties`), compilation (`jvmToolchain`, `jvmTarget` and
 `:androidApp`'s `compileOptions`, all set once in `build-logic`'s `ApolloBuild`),
 `build-logic`'s own `jvmToolchain(21)`, every `setup-java` step in both GitHub
-Actions workflows, both `codemagic.yaml` workflows (`java: 21`), and the
+Actions workflows, the `ios` job's `JAVA_HOME_21_arm64` (the Mac runner's own JDK),
+both `codemagic.yaml` workflows (`java: 21`), and the
 `server/Dockerfile` base images. 21 is the
 ceiling: Codemagic's Linux image installs no JDK above it, and its macOS image
 jumps from 21 to 26. Regenerate the daemon file with
