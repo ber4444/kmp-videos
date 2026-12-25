@@ -12,8 +12,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import io.ktor.client.HttpClient
@@ -25,6 +27,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +38,7 @@ import com.livingpresence.mediakit.ExtraVideoCatalog
 import com.livingpresence.mediakit.MediaKitConfig
 import com.livingpresence.mediakit.RenditionTier
 import androidx.compose.ui.ExperimentalComposeUiApi
+import kotlin.time.Clock
 
 internal actual fun createHttpClient(): HttpClient = HttpClient(Js)
 
@@ -43,18 +47,27 @@ internal actual fun createHttpClient(): HttpClient = HttpClient(Js)
 // hidden tab keeps its network, so there is nothing to wait for here.
 internal actual val onScreenLifecycleState: Lifecycle.State = Lifecycle.State.STARTED
 
+/**
+ * Shows the frame at 1 s of the stream at [url] in [videoElement], and loads no more than
+ * that takes.
+ *
+ * hls.js goes on filling the buffer of a paused video, by default until it holds 10 minutes:
+ * 300 segments and 22 MB of 160p for one still. `maxMaxBufferLength`, in seconds, ends that.
+ * It doesn't keep a live stream's playlist from being loaded again every few seconds, so
+ * once the frame is there, loading stops altogether.
+ */
 @JsFun("""
 function attachHls(videoElement, url) {
     if (window.Hls && window.Hls.isSupported()) {
-        var hls = new window.Hls();
+        var hls = new window.Hls({ maxMaxBufferLength: 1 });
         hls.loadSource(url);
         hls.attachMedia(videoElement);
         hls.on(window.Hls.Events.MANIFEST_PARSED, function() {
             videoElement.currentTime = 1;
         });
         videoElement.addEventListener('loadeddata', function() {
-            videoElement.pause();
-        });
+            hls.stopLoad();
+        }, { once: true });
         return hls;
     } else if (videoElement.canPlayType('application/vnd.apple.mpegurl')) {
         videoElement.src = url;
@@ -91,7 +104,10 @@ internal actual fun LiveEventThumbnail(
 ) {
     val eventNumber = event.eventNumber
     val streamUrl = event.streamUrl
-    var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var bounds by remember { mutableStateOf<Rect?>(null) }
+    // The grid reuses this tile for whatever the list shows under the same number next.
+    val pictureKey = remember(event) { event.pictureKey(Clock.System.now().toEpochMilliseconds()) }
+    val video = remember(pictureKey) { document.createElement("video") as HTMLVideoElement }
 
     Box(
         modifier = modifier
@@ -110,40 +126,44 @@ internal actual fun LiveEventThumbnail(
         }
     }
 
-    DisposableEffect(bounds) {
-        var hls: kotlin.js.JsAny? = null
-        var video: HTMLVideoElement? = null
-
-        val currentBounds = bounds
-        if (currentBounds != null) {
-            video = document.createElement("video") as HTMLVideoElement
-            video.style.apply {
-                setProperty("position", "absolute")
-                setProperty("left", "${currentBounds.left}px")
-                setProperty("top", "${currentBounds.top}px")
-                setProperty("width", "${currentBounds.width}px")
-                setProperty("height", "${currentBounds.height}px")
-                setProperty("z-index", "100")
-                setProperty("pointer-events", "none")
-                setProperty("object-fit", "cover")
-            }
-            video.muted = true
-
-            document.body?.appendChild(video)
-            // The cheap 160p sibling where there is one; a feed extra plays its
-            // own playlist, muted, as its own preview.
-            // Against the host of streamUrl, not the configured default: an
-            // account issued no host would otherwise get a hostless URL and no
-            // preview at all.
-            val url = MediaKitConfig.eventNumberIn(streamUrl)
-                ?.let { MediaKitConfig.forStreamUrl(streamUrl)?.renditionUrl(it, RenditionTier.P160) }
-                ?: streamUrl
-            hls = attachHls(video, url)
+    // The video lies over the canvas, so it has to follow the tile. Only its place changes:
+    // made anew for every step of a scroll, it loaded its frame again each time.
+    // Compose measures in device pixels and CSS doesn't: undivided, the still came out
+    // three times too big on an iPhone and covered most of the page.
+    val currentBounds = bounds ?: return
+    val density = LocalDensity.current.density
+    SideEffect {
+        video.style.apply {
+            setProperty("left", "${currentBounds.left / density}px")
+            setProperty("top", "${currentBounds.top / density}px")
+            setProperty("width", "${currentBounds.width / density}px")
+            setProperty("height", "${currentBounds.height / density}px")
         }
+    }
+
+    DisposableEffect(video) {
+        video.style.apply {
+            setProperty("position", "absolute")
+            setProperty("z-index", "100")
+            setProperty("pointer-events", "none")
+            setProperty("object-fit", "cover")
+        }
+        video.muted = true
+
+        document.body?.appendChild(video)
+        // The cheap 160p sibling where there is one; a feed extra plays its
+        // own playlist, muted, as its own preview.
+        // Against the host of streamUrl, not the configured default: an
+        // account issued no host would otherwise get a hostless URL and no
+        // preview at all.
+        val url = MediaKitConfig.eventNumberIn(streamUrl)
+            ?.let { MediaKitConfig.forStreamUrl(streamUrl)?.renditionUrl(it, RenditionTier.P160) }
+            ?: streamUrl
+        val hls = attachHls(video, url)
 
         onDispose {
-            hls?.let { destroyHls(it) }
-            video?.let { it.remove() }
+            destroyHls(hls)
+            video.remove()
         }
     }
 }
