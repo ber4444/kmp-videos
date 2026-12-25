@@ -414,7 +414,8 @@ private fun ExoPlayerScreen(
 
     val playbackError = rememberErrorState(player).error
     val linkLost by LostLink.isLost.collectAsState()
-    val linkNotice = state.linkNotice(linkLost = linkLost, hasFailed = playbackError != null)
+    val soundOnly by SlowLinkSound.isOnly.collectAsState()
+    val linkNotice = state.linkNotice(linkLost = linkLost, soundOnly = soundOnly, hasFailed = playbackError != null)
 
     // From the controls' button and from the behind-live label alike.
     val jumpToLive: () -> Unit = {
@@ -527,7 +528,7 @@ private fun ExoPlayerScreen(
                             }
                         }
                     }
-                    if (!state.firstFrameRendered && playbackError == null) {
+                    if (!state.firstFrameRendered && !soundOnly && playbackError == null) {
                         CircularProgressIndicator(color = Color.White)
                     }
                     SlowConnectionNotice(linkNotice)
@@ -660,7 +661,7 @@ private fun ExoPlayerScreen(
                 }
 
                 // Buffering spinner while the first frame hasn't rendered.
-                if (!state.firstFrameRendered && playbackError == null) {
+                if (!state.firstFrameRendered && !soundOnly && playbackError == null) {
                     CircularProgressIndicator(
                         modifier = Modifier.align(Alignment.Center),
                         color = Color.White,

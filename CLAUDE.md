@@ -199,7 +199,17 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - **A link that is only slow says "Slow connection" on both platforms, after a 2 s stall.**
   `SlowLinkMonitor` decides when. iOS feeds it from `IosPlayback`'s 250 ms look, Android
   from `PlayerState`'s 500 ms poll, and `PlayerState.linkNotice` picks what Android shows: a
-  lost connection outranks a slow one, and nothing shows before the first frame.
+  lost connection outranks a slow one, and nothing shows before the first frame but "sound
+  only".
+- **On Android, a link that can't carry 160p gets the sound without a picture**
+  (`SoundOnlyFallback`). AVPlayer drops to the ladder's audio-only tier by itself; ExoPlayer
+  can't (below), and at 250 kbps it froze for 2.5 s about every 9 s. So with the buffer nearly
+  empty and the bandwidth estimate below what 160p takes, `BackgroundAudioSwapper` makes the
+  swap it makes for a hidden screen, without the grace period. The picture comes back once a
+  160p segment, timed with `measureLink`, arrives with room to spare; the estimate alone can't
+  tell, as audio segments are too small. The server declares 160p at 262 kbps and it takes
+  about 356, hence the margins. Test it with `drop` *and* recovery, and near 300 kbps, where a
+  careless threshold would flip back and forth.
 - **R8**: `androidApp/proguard-rules.pro` deliberately has no blanket
   `-keep class pkg.** { *; }` rules. Libraries ship their consumer rules, and AGP
   keeps manifest components. Add a targeted rule only for a demonstrated

@@ -4,12 +4,12 @@ import com.livingpresence.mediakit.ProbedRendition
 
 /**
  * What the player says over the picture when the connection can't keep up. iOS shows all
- * of it, Android [WAITING] and [RECONNECTING].
+ * of it, Android all but [STOPPED].
  *
- * [SOUND_ONLY] is for AVPlayer on the ladder's audio-only tier: sound plays, but
- * there is no moving picture. [WAITING] is for a stall after playback started,
- * when nothing plays at all. Before it existed, a drop to 250 kbps froze the
- * picture on iOS for up to 12 seconds with no word of why (#165).
+ * [SOUND_ONLY] is for the ladder's audio-only tier: sound plays, but there is no moving
+ * picture. AVPlayer drops to it by itself; on Android `SoundOnlyFallback` does it. [WAITING]
+ * is for a stall after playback started, when nothing plays at all. Before it existed, a
+ * drop to 250 kbps froze the picture on iOS for up to 12 seconds with no word of why (#165).
  */
 internal enum class SlowLinkNotice(val text: String?) {
     NONE(null),

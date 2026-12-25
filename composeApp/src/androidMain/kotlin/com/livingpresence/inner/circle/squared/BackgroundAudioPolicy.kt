@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 
 /**
  * Backgrounding policy: while the player screen can't be seen, the service player
@@ -58,6 +59,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  *   and the screen is seen, video is enabled and the screen's ladder replaces the car's
  *   item: at the car's position when it plays the same event, or where the screen's stream
  *   was when the car replaced it, because the screen on display is still this event's.
+ * - A screen that is seen drops to the same audio when the link can't carry any picture, and
+ *   gets the ladder back once it can. [SoundOnlyFallback] decides that.
  */
 @Composable
 internal fun BackgroundAudioPolicy(
@@ -262,22 +265,41 @@ internal class BackgroundAudioSwapper(
     }
 
     /**
-     * Follows [visible] until cancelled. The first value only makes sure video is on, as
+     * Whether the player has the screen's audio-only item loaded (true) or its ladder (false).
+     * Null when what it plays isn't the screen's.
+     */
+    val playsSoundOnly: Boolean?
+        get() = when (player.nowPlaying().uri) {
+            null -> null
+            stream.audioOnlyUri -> true
+            stream.ladderUri -> false
+            else -> null
+        }
+
+    /**
+     * Follows [visible] until cancelled, and [tooSlow], which says that the link can't carry
+     * any picture ([SoundOnlyFallback]). The first value only makes sure video is on, as
      * the screen has just set its own item: that clears a flag a car left behind.
      */
-    suspend fun follow(visible: Flow<Boolean>, grace: Duration = BACKGROUND_SWAP_GRACE) {
+    suspend fun follow(
+        visible: Flow<Boolean>,
+        grace: Duration = BACKGROUND_SWAP_GRACE,
+        tooSlow: Flow<Boolean> = flowOf(false),
+    ) {
         lastOwn = player.nowPlaying().takeIf(::isOwn)
         player.addListener(takeoverWatch)
         try {
             var firstLook = true
-            visible.distinctUntilChanged().collectLatest { isVisible ->
+            combine(visible, tooSlow, ::Pair).distinctUntilChanged().collectLatest { (isVisible, isTooSlow) ->
                 val first = firstLook
                 firstLook = false
-                if (isVisible) {
-                    onVisible(firstLook = first)
-                } else {
-                    delay(grace)
-                    onHidden()
+                when {
+                    !isVisible -> {
+                        delay(grace)
+                        onHidden()
+                    }
+                    isTooSlow -> onTooSlow()
+                    else -> onVisible(firstLook = first)
                 }
             }
         } finally {
@@ -292,6 +314,18 @@ internal class BackgroundAudioSwapper(
             null
         }
         applyHidden(decideWhenHidden(stream, player.nowPlaying()), audioOnly = fresh)
+    }
+
+    /**
+     * Drops to the sound under a screen that is seen. Unlike [onHidden], it leaves the ladder
+     * alone when there is no sound to be had: disabling video would take away what picture
+     * there is and download just as much.
+     */
+    suspend fun onTooSlow() {
+        if (decideWhenHidden(stream, player.nowPlaying()) !is SwapDecision.AudioOnly) return
+        val fresh = freshStream()?.takeIf { it.audioOnlyUri != null } ?: return
+        val decision = decideWhenHidden(stream, player.nowPlaying())
+        if (decision is SwapDecision.AudioOnly) applyHidden(decision, audioOnly = fresh)
     }
 
     suspend fun onVisible(firstLook: Boolean = false) {

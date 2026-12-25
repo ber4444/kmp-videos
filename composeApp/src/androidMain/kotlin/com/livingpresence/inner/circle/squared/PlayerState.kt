@@ -98,8 +98,8 @@ internal class PlayerState {
             wantsToPlay = player.playWhenReady,
             isPlaying = player.isPlaying,
             isStalled = player.playbackState == Player.STATE_BUFFERING && !linkLost,
-            // Only for telling the audio-only tier apart, and ExoPlayer never plays that one
-            // from a ladder that also lists video. A bitrate of 0 is an unknown one.
+            // Only for telling the audio-only tier apart, which [SlowLinkSound] does here. A
+            // bitrate of 0 is an unknown one.
             videoFrameRate = 0f,
             indicatedBitrate = 0.0,
             bufferedAheadSeconds = (player.bufferedPosition - player.currentPosition)
@@ -112,12 +112,14 @@ internal class PlayerState {
     /**
      * The notice to show over the picture. A lost connection outranks a slow one, and the
      * error overlay ([hasFailed]) speaks for itself. Until the first frame there is a spinner
-     * in the same place, so a slow start says nothing.
+     * in the same place, so a slow start says nothing, unless it came down to [soundOnly].
      */
-    internal fun linkNotice(linkLost: Boolean, hasFailed: Boolean): SlowLinkNotice = when {
+    internal fun linkNotice(linkLost: Boolean, soundOnly: Boolean, hasFailed: Boolean): SlowLinkNotice = when {
         hasFailed -> SlowLinkNotice.NONE
         linkLost && isBuffering && canPause -> SlowLinkNotice.RECONNECTING
-        firstFrameRendered -> slowLinkNotice
+        // Nothing plays during a stall, sound included, so it outranks sound only.
+        firstFrameRendered && slowLinkNotice != SlowLinkNotice.NONE -> slowLinkNotice
+        soundOnly -> SlowLinkNotice.SOUND_ONLY
         else -> SlowLinkNotice.NONE
     }
 
