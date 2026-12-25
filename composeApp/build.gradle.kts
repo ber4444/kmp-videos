@@ -374,6 +374,7 @@ compose.resources {
 // input. A change to that JavaScript alone can leave the .wasm as it was, and then the task
 // counted as up to date: the build reported success and packaged the old code, which
 // tools/deploy_web.sh would have published. So declare the whole folder it copies.
+// Can go once https://youtrack.jetbrains.com/issue/KT-90866 is fixed.
 tasks.withType<BinaryenExec>().configureEach {
     val linkTask = tasks.named<KotlinJsIrLink>(name.removeSuffix("Optimize"))
     inputs.files(linkTask.flatMap { it.destinationDirectory })
