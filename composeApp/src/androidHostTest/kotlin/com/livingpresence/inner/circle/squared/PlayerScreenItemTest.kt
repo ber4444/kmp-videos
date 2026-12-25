@@ -1,6 +1,7 @@
 package com.livingpresence.inner.circle.squared
 
 import android.content.Context
+import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
@@ -11,11 +12,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.test.utils.FakeMediaSourceFactory
 import androidx.media3.test.utils.TestExoPlayerBuilder
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -65,6 +68,21 @@ class PlayerScreenItemTest {
 
     private fun failed(errorCode: Int, isLive: Boolean = false, positionMs: Long = 1_200_000, playWhenReady: Boolean = true) =
         now(state = Player.STATE_IDLE, errorCode = errorCode, isLive = isLive, positionMs = positionMs, playWhenReady = playWhenReady)
+
+    /** What keeps a download from being removed while it plays. */
+    @Test
+    fun thePlayerTellsWhatItPlaysUntilItIsEmptied() {
+        val playing = MutableStateFlow<String?>(null)
+        player.reportUriTo(playing)
+
+        player.setMediaItem(MediaItem.fromUri("https://public.example/live/event15_360p/playlist.m3u8?DVR#recording=60000"))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("https://public.example/live/event15_360p/playlist.m3u8?DVR#recording=60000", playing.value)
+
+        player.clearMediaItems()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(null, playing.value)
+    }
 
     @Test
     fun anEventTheServiceIsNotPlayingStartsFresh() {

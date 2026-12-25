@@ -3,10 +3,14 @@ package com.livingpresence.inner.circle.squared
 import android.content.Context
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.UriUtil
 import androidx.media3.common.MimeTypes
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSourceInputStream
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -17,12 +21,15 @@ import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.scheduler.Requirements
 import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.MediaKitConfig
+import com.livingpresence.mediakit.PlaylistInspector
 import com.livingpresence.mediakit.RenditionTier
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToLong
 
 private const val TAG = "DownloadCenter"
 private const val DOWNLOAD_CONTENT_DIR = "media_downloads"
@@ -64,6 +71,8 @@ internal class DownloadCenter private constructor(
         val streamUrl: String,
         /** The feed title when enqueued, kept in the request's custom data. */
         val title: String = "",
+        /** See the common [com.livingpresence.inner.circle.squared.EventDownloadState]. */
+        val measuredMs: Long = 0L,
     )
 
     enum class DownloadState { QUEUED, WAITING, DOWNLOADING, COMPLETED, FAILED, REMOVING }
@@ -136,6 +145,19 @@ internal class DownloadCenter private constructor(
         return result
     }
 
+    /** What [measuredMs] has read, by URL: each playlist is read once per process. */
+    private val measured = ConcurrentHashMap<String, Long>()
+
+    /**
+     * How long the recording in a finished download is, if its URL doesn't say: one made
+     * before URLs were tagged with it ([RecordingTag]).
+     */
+    private fun measuredMs(download: Download): Long {
+        val url = download.request.uri.toString()
+        if (download.state != Download.STATE_COMPLETED || RecordingTag.lengthIn(url) != null) return 0L
+        return measured.getOrPut(url) { cachedRecordingMs(cache, url) }
+    }
+
     private fun MutableMap<Int, EventDownloadState>.putState(download: Download) {
         val eventNumber = download.request.id.toIntOrNull() ?: return
         put(
@@ -147,17 +169,22 @@ internal class DownloadCenter private constructor(
                 percent = download.percentDownloaded.coerceIn(0f, 100f),
                 streamUrl = download.request.uri.toString(),
                 title = download.request.data.decodeToString(),
+                measuredMs = measuredMs(download),
             ),
         )
     }
 
-    /** Enqueue a download for [event] at [tier] (default 360p for size). */
+    /**
+     * Enqueue a download for [event] at [tier] (default 360p for size). It gets a number of
+     * its own if another recording's download has the event's: see [numberForDownloading].
+     */
     fun enqueue(event: EventInfo, tier: RenditionTier = RenditionTier.P360) {
         require(!event.isLive) { "Cannot download a live (unbounded) event." }
         // A manifest may list a numbered stream under a synthetic feed ID.
         // Derive the tier from the listed URL, never that cache/download ID.
-        val url = event.downloadUrl(tier)
-        val request = DownloadRequest.Builder(event.eventNumber.toString(), android.net.Uri.parse(url))
+        val url = event.taggedDownloadUrl(tier)
+        val number = snapshot().mapValues { (_, state) -> state.toCommon() }.numberForDownloading(event)
+        val request = DownloadRequest.Builder(number.toString(), android.net.Uri.parse(url))
             .setMimeType(MimeTypes.APPLICATION_M3U8)
             // Persisted with the request in the download index, so the offline
             // gallery can name the video when the feed that titled it is gone.
@@ -178,7 +205,7 @@ internal class DownloadCenter private constructor(
         if (!sent) downloadManager.addDownload(request)
     }
 
-    /** Remove a downloaded event from the cache + index. */
+    /** Remove the download numbered [eventNumber] from the cache + index. */
     fun remove(eventNumber: Int) {
         val sent = runCatching {
             DownloadService.sendRemoveDownload(
@@ -210,6 +237,12 @@ internal class DownloadCenter private constructor(
      * disk (airplane-mode playback is the acceptance test), while streamed ones
      * always go upstream. This also stops a streamed event from evicting
      * downloaded content through the [LeastRecentlyUsedCacheEvictor].
+     *
+     * The cache knows a playlist by its URL only, so a stream asked for by the very URL
+     * of a download is answered from that download, whatever the address holds by now.
+     * Downloads have tagged URLs to keep the two apart; [LadderMediaSourceBuilder] sees
+     * to the older ones without. Media playlists and segments can't be mixed up: Wowza
+     * gives them new names for every request.
      */
     fun cacheDataSourceFactory(): CacheDataSource.Factory = CacheDataSource.Factory()
         .setCache(cache)
@@ -354,4 +387,27 @@ internal class DownloadCenter private constructor(
         private const val WIFI_ONLY_DEFAULT = false
         private const val MAX_CACHE_BYTES = 1L * 1024 * 1024 * 1024 // 1 GB
     }
+}
+
+/**
+ * How long the recording is that [cache] holds under the playlist [url], or 0 if it can't be
+ * read there. Reads the download's own two playlists from disk and never the network.
+ */
+@UnstableApi
+internal fun cachedRecordingMs(cache: Cache, url: String): Long = runCatching {
+    val text = cache.readText(url)
+    val variant = PlaylistInspector.parseMaster(text).firstOrNull { !it.isIFrameOnly }
+    val media = if (variant == null) text else cache.readText(UriUtil.resolve(url, variant.uri))
+    (PlaylistInspector.parseMediaPlaylist(media).durationSeconds * 1000).roundToLong()
+}.getOrElse {
+    // Not the exception: its message may name the stream.
+    Log.w(TAG, "Could not read a download's length: ${it.javaClass.simpleName}")
+    0L
+}
+
+/** The text cached under [url]. With no upstream, anything missing from the cache throws. */
+@UnstableApi
+private fun Cache.readText(url: String): String {
+    val source = CacheDataSource.Factory().setCache(this).setCacheWriteDataSinkFactory(null).createDataSource()
+    return DataSourceInputStream(source, DataSpec(android.net.Uri.parse(url))).use { it.readBytes().decodeToString() }
 }

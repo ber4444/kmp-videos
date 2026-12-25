@@ -22,12 +22,28 @@ internal object PublishedFeed {
 
     val events: StateFlow<List<EventInfo>> = state.asStateFlow()
 
+    private val loaded = MutableStateFlow<List<EventInfo>>(emptyList())
+
+    /**
+     * The feed as it was last loaded, by the gallery or by a car with no gallery to go by
+     * ([CarCatalog]). It says which videos are at their addresses now, and so which
+     * downloads are out of date ([replacedBy]). Not for listing: that is [events].
+     */
+    val lastLoaded: StateFlow<List<EventInfo>> = loaded.asStateFlow()
+
     fun publish(events: List<EventInfo>) {
         state.value = events
+        noteLoaded(events)
+    }
+
+    /** A feed was loaded without the gallery. */
+    fun noteLoaded(events: List<EventInfo>) {
+        loaded.value = events
     }
 
     fun clear() {
         state.value = emptyList()
+        loaded.value = emptyList()
     }
 
     /** The feed entry the player was opened for, matched on the URL it was handed. */

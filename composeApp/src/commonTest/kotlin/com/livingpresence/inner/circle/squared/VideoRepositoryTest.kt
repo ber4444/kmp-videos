@@ -264,6 +264,24 @@ class VideoRepositoryTest {
         assertEquals(2, fetches)
     }
 
+    /**
+     * A refresh with no connection lists the concerts again from the manifest it has, but
+     * can't ask how long they are. A downloaded one is recognised by its length.
+     */
+    @Test
+    fun aRefreshWithNoConnectionKeepsTheLengthsOfTheConcerts() = runTest {
+        var online = true
+        val client = backend(HOST, EXTRAS_MANIFEST) { if (!online) throw RuntimeException("offline") }
+        val repo = VideoRepository(client, policy(client))
+        repo.feedSource = FeedSource.CONCERTS
+        val loaded = repo.loadEvents()
+        assertEquals(10_000, loaded.single().durationMs)
+
+        online = false
+
+        assertEquals(loaded, repo.loadEvents(forceRefresh = true))
+    }
+
     private fun policy(client: HttpClient) = FeedPolicyClient(
         httpClient = client,
         baseUrl = { POLICY_ENDPOINT },

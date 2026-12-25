@@ -9,6 +9,8 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
@@ -47,6 +49,9 @@ internal class AndroidDownloadController private constructor(
 
     private val _states = MutableStateFlow<Map<Int, EventDownloadState>>(emptyMap())
     override val states: StateFlow<Map<Int, EventDownloadState>> = _states.asStateFlow()
+
+    /** The URI in [PlaybackService]'s player, which sets it. See [removeReplaced]. */
+    val playing = MutableStateFlow<String?>(null)
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var pollingJob: Job? = null
@@ -100,6 +105,7 @@ internal class AndroidDownloadController private constructor(
         center.downloadManager.addListener(listener)
         refresh()
         startPollingIfNeeded()
+        scope.launch { removeReplaced(PublishedFeed.lastLoaded, playing) }
     }
 
     override fun enqueue(event: EventInfo, tier: DownloadQuality) {
@@ -163,6 +169,17 @@ internal class AndroidDownloadController private constructor(
     }
 }
 
+/** Keeps [playing] at the URI of the item in this player, for as long as there is one. */
+internal fun Player.reportUriTo(playing: MutableStateFlow<String?>) {
+    addListener(
+        object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                playing.value = mediaItem?.localConfiguration?.uri?.toString()
+            }
+        },
+    )
+}
+
 /** The common shape, which the gallery and Android Auto's Downloads folder both list from. */
 internal fun DownloadCenter.EventDownloadState.toCommon(): EventDownloadState =
     EventDownloadState(
@@ -171,6 +188,7 @@ internal fun DownloadCenter.EventDownloadState.toCommon(): EventDownloadState =
         percent = percent,
         streamUrl = streamUrl,
         title = title,
+        measuredMs = measuredMs,
     )
 
 private fun DownloadCenter.DownloadState.toCommon(): DownloadStatus = when (this) {

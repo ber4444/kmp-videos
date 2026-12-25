@@ -49,6 +49,14 @@ internal class CarFeedTest {
         assertEquals(listOf(EngineItem(member.streamUrl, "Members", 7) to true), played)
     }
 
+    /** So that the player can tell it from an older concert at the address that was downloaded. */
+    @Test
+    fun aRowSaysWhichRecordingItPlays() = runTest {
+        PublishedFeed.publish(listOf(member.copy(isLive = false, durationMs = 60_000)))
+        assertTrue(feed.play(7, wantVideo = true))
+        assertEquals(60_000, played.single().first.recordingMs)
+    }
+
     @Test
     fun aRowThatHasGoneDoesNotPlay() = runTest {
         PublishedFeed.publish(listOf(member))

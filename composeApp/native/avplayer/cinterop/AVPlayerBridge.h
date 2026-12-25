@@ -46,6 +46,10 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
                                       timeout:(NSTimeInterval)timeout
                                    completion:(PreviewFrameCallback)completion;
 
+// Tells how long the media in a downloaded package is, in seconds: NaN if it can't be read.
+// The completion always runs on the main queue, once.
++ (void)loadDurationOfFile:(NSURL *)file completion:(void (^)(NSTimeInterval seconds))completion;
+
 // Decodes one HLS "packed audio" segment — an ID3 header followed by raw ADTS
 // AAC frames, which is what the `_aac` rendition serves — into mono float PCM.
 //

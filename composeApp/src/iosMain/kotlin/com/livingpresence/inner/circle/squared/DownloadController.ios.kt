@@ -1,15 +1,18 @@
 package com.livingpresence.inner.circle.squared
 
 import androidx.compose.runtime.Composable
+import cnames.supported.AVPlayerBridge
 import com.livingpresence.mediakit.EventInfo
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.readValue
 import kotlinx.cinterop.useContents
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import platform.AVFoundation.AVAssetDownloadDelegateProtocol
 import platform.AVFoundation.AVAssetDownloadTask
 import platform.AVFoundation.AVAssetDownloadURLSession
@@ -102,10 +105,7 @@ internal object IOSDownloads : DownloadController {
     private val urls = mutableMapOf<Int, String>()
     private val titles = mutableMapOf<Int, String>()
 
-    // iOS may purge downloaded media when storage runs low, so a record whose
-    // package is gone is dropped instead of being listed and failing to play.
-    private var saved: List<SavedDownload> =
-        SavedDownloads.decode(defaults.stringForKey(SAVED_DOWNLOADS_KEY)).filter { fileExists(it) }
+    private var saved: List<SavedDownload> = emptyList()
 
     private val session: AVAssetDownloadURLSession = AVAssetDownloadURLSession.sessionWithConfiguration(
         configuration = NSURLSessionConfiguration.backgroundSessionConfigurationWithIdentifier(SESSION_IDENTIFIER),
@@ -121,16 +121,8 @@ internal object IOSDownloads : DownloadController {
     )
 
     init {
-        persist()
-        _states.value = saved.associate { download ->
-            download.eventNumber to EventDownloadState(
-                eventNumber = download.eventNumber,
-                state = DownloadStatus.COMPLETED,
-                percent = 100f,
-                streamUrl = download.streamUrl,
-                title = download.title,
-            )
-        }
+        refresh()
+        MainScope().launch { removeReplaced(PublishedFeed.lastLoaded, IosPlaybackEngine.playingUrl) }
         session.getAllTasksWithCompletionHandler { running ->
             NSOperationQueue.mainQueue.addOperationWithBlock {
                 running.orEmpty().forEach { reattach(it as? AVAssetDownloadTask) }
@@ -139,13 +131,14 @@ internal object IOSDownloads : DownloadController {
     }
 
     override fun enqueue(event: EventInfo, tier: DownloadQuality) {
-        if (event.isLive || tasks.containsKey(event.eventNumber)) return
-        val number = event.eventNumber
+        // A number of its own if another recording's download has the event's.
+        val number = _states.value.numberForDownloading(event)
+        if (event.isLive || tasks.containsKey(number)) return
         // The feed ID may be synthetic even when the URL names a numbered stream.
-        val url = event.downloadUrl(tier.toRenditionTier())
+        val url = event.taggedDownloadUrl(tier.toRenditionTier())
         urls[number] = url
         titles[number] = event.title
-        val task = NSURL.URLWithString(url)?.let { nsUrl ->
+        val task = NSURL.URLWithString(RecordingTag.strip(url))?.let { nsUrl ->
             session.assetDownloadTaskWithURLAsset(
                 URLAsset = AVURLAsset(uRL = nsUrl, options = null),
                 assetTitle = event.title,
@@ -174,15 +167,53 @@ internal object IOSDownloads : DownloadController {
         _states.update { it - eventNumber }
     }
 
-    override fun refresh() {}
+    /** Reads the saved downloads. What is still downloading stays as it is. */
+    override fun refresh() {
+        // iOS may purge downloaded media when storage runs low, so a record whose
+        // package is gone is dropped instead of being listed and failing to play.
+        saved = SavedDownloads.decode(defaults.stringForKey(SAVED_DOWNLOADS_KEY)).filter { fileExists(it) }
+        persist()
+        _states.update { states ->
+            states.filterValues { it.state != DownloadStatus.COMPLETED } +
+                saved.associate { it.eventNumber to it.completedState() }
+        }
+        saved.forEach(::measure)
+    }
+
+    private fun SavedDownload.completedState() = EventDownloadState(
+        eventNumber = eventNumber,
+        state = DownloadStatus.COMPLETED,
+        percent = 100f,
+        streamUrl = streamUrl,
+        title = title,
+        measuredMs = measuredMs,
+    )
 
     /**
-     * The downloaded package holding the stream [url] plays, or null when that
-     * stream has not finished downloading. AVPlayer plays it like any HLS URL.
+     * Finds out how long [download] is if its URL doesn't say which recording it holds
+     * ([RecordingTag]): one from before there were tags. Until then no feed entry finds it.
      */
-    fun localFileFor(url: String): NSURL? {
-        val completed = saved.filter { _states.value[it.eventNumber]?.state == DownloadStatus.COMPLETED }
-        return SavedDownloads.matching(url, completed)?.takeIf { fileExists(it) }?.let(::fileUrl)
+    private fun measure(download: SavedDownload) {
+        if (download.measuredMs > 0 || RecordingTag.lengthIn(download.streamUrl) != null) return
+        AVPlayerBridge.loadDurationOfFile(fileUrl(download)) { seconds ->
+            val lengthMs = (seconds * 1000).toLong()
+            if (lengthMs <= 0 || download !in saved) return@loadDurationOfFile
+            val measured = download.copy(measuredMs = lengthMs)
+            saved = saved.map { if (it == download) measured else it }
+            persist()
+            _states.update { it + (measured.eventNumber to measured.completedState()) }
+        }
+    }
+
+    /**
+     * The downloaded package to play for [item], or null to stream it. AVPlayer plays
+     * it like any HLS URL.
+     */
+    fun localFileFor(item: EngineItem): NSURL? {
+        val download = _states.value.values
+            .downloadToPlay(item.url, isListed = item.eventNumber != null, lengthMs = item.recordingMs)
+            ?: return null
+        return saved.firstOrNull { it.eventNumber == download.eventNumber }?.takeIf { fileExists(it) }?.let(::fileUrl)
     }
 
     private fun reattach(task: AVAssetDownloadTask?) {
@@ -211,8 +242,10 @@ internal object IOSDownloads : DownloadController {
     private fun finish(task: NSURLSessionTask, error: NSError?) {
         val number = task.eventNumber() ?: return
         tasks.remove(number)
-        if (error == null && saved.any { it.eventNumber == number }) {
+        val finished = saved.firstOrNull { it.eventNumber == number }
+        if (error == null && finished != null) {
             update(number, DownloadStatus.COMPLETED, 100f)
+            measure(finished)
             return
         }
         forget(number)
@@ -236,7 +269,7 @@ internal object IOSDownloads : DownloadController {
             val record = saved.firstOrNull { d -> d.eventNumber == number }
             val url = urls[number] ?: record?.streamUrl
             val title = titles[number] ?: record?.title
-            it + (number to EventDownloadState(number, status, percent, url.orEmpty(), title.orEmpty()))
+            it + (number to EventDownloadState(number, status, percent, url.orEmpty(), title.orEmpty(), record?.measuredMs ?: 0L))
         }
     }
 

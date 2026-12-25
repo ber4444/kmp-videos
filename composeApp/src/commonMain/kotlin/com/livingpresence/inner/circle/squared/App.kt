@@ -389,6 +389,7 @@ internal fun GalleryScreen(
                 { event -> downloadController.enqueue(event) }
             } else null,
             onRemoveDownload = if (downloadController.isSupported) downloadController::remove else null,
+            areDownloads = offlineEvents.isNotEmpty(),
             upcoming = rememberUpcomingNote(uiState.upcomingConcerts),
             errorActionLabel = if (uiState.isFeedRefused) BACK_TO_SIGN_IN else "Retry",
             onErrorAction = if (uiState.isFeedRefused) onRefused else onRetry,

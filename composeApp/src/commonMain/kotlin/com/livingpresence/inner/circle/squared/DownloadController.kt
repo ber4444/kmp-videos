@@ -5,20 +5,25 @@ import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.ExtraVideoCatalog
 import com.livingpresence.mediakit.MediaKitConfig
 import com.livingpresence.mediakit.RenditionTier
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 
 /**
  * Per-event download state surfaced to the UI (common shape across platforms).
  *
  * [streamUrl] is the URL that was actually enqueued — a specific rendition of a
- * numbered event, or a manifest extra's own playlist. The offline fallback in
- * `GalleryScreen` needs it: when the feed cannot be loaded, this is the only
- * record of where a downloaded extra came from. Empty when the platform cannot
- * report it.
+ * numbered event, or a manifest extra's own playlist, tagged with the recording it
+ * is ([RecordingTag]). The offline fallback in `GalleryScreen` needs it: when the
+ * feed cannot be loaded, this is the only record of where a downloaded extra came
+ * from. Empty when the platform cannot report it.
  *
  * [title] is the feed's title for the entry when it was enqueued, so the offline
  * fallback can show a concert's name rather than one guessed from its URL. Empty
  * when the platform did not record one.
+ *
+ * [measuredMs] is how long the media of a finished download is, for one from before
+ * the tag. 0 when it isn't known.
  */
 internal data class EventDownloadState(
     val eventNumber: Int,
@@ -26,6 +31,7 @@ internal data class EventDownloadState(
     val percent: Float,
     val streamUrl: String = "",
     val title: String = "",
+    val measuredMs: Long = 0L,
 )
 
 /**
@@ -63,17 +69,38 @@ internal interface DownloadController {
     /** True if the platform supports background downloading of VOD events. */
     val isSupported: Boolean
 
-    /** A map of event number → download state, kept current. */
+    /**
+     * Every download by its own number, kept current. That is the event number it was
+     * downloaded under, which may be another entry's by now: see [downloadOf].
+     */
     val states: StateFlow<Map<Int, EventDownloadState>>
 
     /** Enqueue a download for [event] at [tier] (default 360p for size). No-op for live events. */
     fun enqueue(event: EventInfo, tier: DownloadQuality = DownloadQuality.P360)
 
-    /** Remove a downloaded event. */
+    /** Remove the download with the number [eventNumber] in [states]. */
     fun remove(eventNumber: Int)
 
     /** Refresh the state snapshot from the underlying download manager. */
     fun refresh()
+}
+
+/**
+ * Removes each download as soon as a newer video is known to be at its address
+ * ([replacedBy]), for as long as it is collected. The new one is not downloaded in its place:
+ * its tile offers that, and it is the viewer's data to spend.
+ *
+ * @param feed What the feeds were last seen to hold: [PublishedFeed.lastLoaded].
+ * @param playing The URL in the player, or null. A download is left alone while its address
+ *   is playing. With its files gone the player would go on from the network, where the
+ *   new video's segments may have the same names.
+ */
+internal suspend fun DownloadController.removeReplaced(feed: Flow<List<EventInfo>>, playing: Flow<String?>) {
+    combine(feed, states, playing) { events, downloads, url ->
+        downloads.values.replacedBy(events)
+            .filterNot { url != null && SavedDownloads.sameStream(it.streamUrl, url) }
+            .map { it.eventNumber }
+    }.collect { it.forEach(::remove) }
 }
 
 /** Platform download-controller factory. Android wires the DownloadCenter; wasmJs is a no-op. */
@@ -123,7 +150,7 @@ internal fun Collection<EventDownloadState>.toOfflineEvents(): List<EventInfo> =
             EventInfo(
                 eventNumber = state.eventNumber,
                 isLive = false,
-                durationMs = 0L,
+                durationMs = state.recordingMs,
                 title = state.title.ifEmpty {
                     MediaKitConfig.eventNumberIn(url)
                         ?.let { "Event $it" }
