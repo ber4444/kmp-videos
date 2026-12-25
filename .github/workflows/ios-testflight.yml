@@ -1,0 +1,292 @@
+name: iOS TestFlight
+
+# iOS build of Apollo Videos, uploaded to TestFlight for the internal "Internal Testing" group.
+#
+# A port of the retired codemagic.yaml's ios-release to GitHub's free macOS runners (this repository
+# is public), modelled on compose-multiplatform-chess's ios-testflight.yml: the same Release
+# framework, XcodeGen and archive steps, the same build number rule (App Store Connect's highest
+# + 1) and the same beta group, run through the open-source codemagic-cli-tools that Codemagic
+# used, so it needs no Codemagic account.
+#
+# One-time setup: "Store releases on GitHub Actions" in docs/building.md.
+#   Secrets:
+#     APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_IDENTIFIER, APP_STORE_CONNECT_PRIVATE_KEY
+#       an App Store Connect API key with the App Manager role (it creates the certificate and
+#       profile)
+#     IOS_CERTIFICATE_PRIVATE_KEY
+#       an RSA private key; the Apple Distribution certificate is created for it on the first run
+#       and found by it after that. Codemagic's certificate belongs to a key only Codemagic holds.
+#   Variables (not secrets: both ship in Info.plist in cleartext):
+#     DISCORD_CLIENT_ID (required for an upload), SONIOX_TOKEN_URL (optional)
+#
+# A build-only run (upload off, or a pull request) works without the secrets: it archives the app
+# unsigned, which proves it builds, and uploads nothing.
+on:
+  # app-release.yml calls this every Monday (and on demand) with the release's version name; the
+  # schedule lives there so both store builds share one version and one release tag.
+  workflow_call:
+    inputs:
+      version_name:
+        description: Version name (MAJOR.MINOR.PATCH); empty = the newest v* release tag
+        type: string
+        default: ''
+      upload:
+        description: Upload to the store (off = build only)
+        type: boolean
+        default: true
+    outputs:
+      version_name:
+        description: The version name that was built
+        value: ${{ jobs.testflight.outputs.version_name }}
+      build_number:
+        description: The TestFlight build number that was built
+        value: ${{ jobs.testflight.outputs.build_number }}
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload to App Store Connect (off = build only)
+        type: boolean
+        default: true
+  # A change to this file gets a build-only run on its pull request (nothing is uploaded), because
+  # workflow_dispatch only offers workflows that are already on main.
+  pull_request:
+    paths:
+      - '.github/workflows/ios-testflight.yml'
+
+# Releases queue one at a time; a pull request's run is replaced by its next push.
+concurrency:
+  group: ios-testflight-${{ github.event_name == 'pull_request' && github.head_ref || 'release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  testflight:
+    name: iOS build → TestFlight
+    # The image compose-multiplatform-chess builds its iOS app on. App Store Connect refuses uploads
+    # built against an SDK older than its current minimum, so the newest Xcode is selected below.
+    runs-on: xcode-27
+    # codemagic.yaml allowed 120 minutes for the build; the upload then waits for Apple's processing.
+    timeout-minutes: 180
+    outputs:
+      version_name: ${{ steps.version.outputs.version_name }}
+      build_number: ${{ steps.build.outputs.build_number }}
+    env:
+      BUNDLE_ID: com.livingpresence.inner.circle.squared
+      BETA_GROUPS: Internal Testing
+      UPLOAD: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.upload) }}
+    # The App Store Connect secrets are set on the steps that call Apple, not on the job, so the
+    # Gradle and Xcode builds never see them.
+
+    steps:
+      - name: Check the signing secrets are set
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APP_STORE_CONNECT_KEY_IDENTIFIER }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          CERTIFICATE_PRIVATE_KEY: ${{ secrets.IOS_CERTIFICATE_PRIVATE_KEY }}
+          DISCORD_CLIENT_ID: ${{ vars.DISCORD_CLIENT_ID }}
+        run: |
+          signing=(APP_STORE_CONNECT_ISSUER_ID APP_STORE_CONNECT_KEY_IDENTIFIER APP_STORE_CONNECT_PRIVATE_KEY CERTIFICATE_PRIVATE_KEY)
+          set_count=0
+          for name in "${signing[@]}"; do [[ -n "${!name}" ]] && set_count=$((set_count + 1)); done
+          have_signing=$( (( set_count == ${#signing[@]} )) && echo true || echo false)
+          if [[ "$UPLOAD" == true ]]; then
+            failed=0
+            for name in "${signing[@]}"; do
+              [[ -n "${!name}" ]] || { echo "::error::$name is not set (see docs/building.md)"; failed=1; }
+            done
+            # A store build without the Discord client id ships with the Apollo gate disabled, which
+            # is not a build anyone meant to publish (codemagic.yaml refused it too).
+            [[ -n "$DISCORD_CLIENT_ID" ]] || { echo "::error::the DISCORD_CLIENT_ID repository variable is not set (see docs/building.md)"; failed=1; }
+            (( failed == 0 )) || exit 1
+          fi
+          [[ "$have_signing" == true ]] || echo "::warning::No App Store Connect secrets: this build-only run archives the app unsigned."
+          echo "HAVE_SIGNING=$have_signing" >> "$GITHUB_ENV"
+
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Pick the version name
+        id: version
+        # The release's version from app-release.yml, or, for a one-off run, the newest release tag
+        # (tools/release/app_version.py), so a standalone upload never goes backwards.
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_VERSION_NAME:-}" ]]; then
+            version="$INPUT_VERSION_NAME"
+          else
+            version=$(git ls-remote --tags --refs origin 'refs/tags/v*' | python3 tools/release/app_version.py current)
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version name must be MAJOR.MINOR.PATCH, got '$version'"; exit 1; }
+          echo "VERSION_NAME=$version" >> "$GITHUB_ENV"
+          echo "version_name=$version" >> "$GITHUB_OUTPUT"
+          echo "Version name: $version"
+
+      - name: Write secrets.properties
+        # Gradle's generateIosSecretsXcconfig (a dependency of the framework link) writes these into
+        # iosApp/Secrets.xcconfig → Info.plist. NOT SONIOX_API_KEY: it would ship in cleartext.
+        env:
+          DISCORD_CLIENT_ID: ${{ vars.DISCORD_CLIENT_ID }}
+          SONIOX_TOKEN_URL: ${{ vars.SONIOX_TOKEN_URL }}
+        run: |
+          printf 'SONIOX_TOKEN_URL=%s\nDISCORD_CLIENT_ID=%s\n' "$SONIOX_TOKEN_URL" "$DISCORD_CLIENT_ID" > secrets.properties
+
+      - name: Select the newest Xcode on the image
+        # The image's default is not always its newest release install, and the selected Xcode
+        # decides the iOS SDK the app is built against. Betas and RCs are filtered out.
+        run: |
+          xcode="$(ls -d /Applications/Xcode_*.app | grep -E '/Xcode_[0-9]+(\.[0-9]+)*\.app$' | sort -V | tail -1)"
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      # The runner image's own JDK 21, as build.yml's ios job does, not setup-java: v6 looks
+      # for it in an "aarch64" folder while the image keeps it in "arm64", so it downloaded
+      # another copy, which fails since Adoptium took its download API offline (December 24,
+      # 2026).
+      - name: Use the runner's JDK 21
+        run: |
+          jdk="${JAVA_HOME_21_arm64:?this runner image has no JDK 21}"
+          "$jdk/bin/java" -version
+          echo "JAVA_HOME=$jdk" >> "$GITHUB_ENV"
+          echo "$jdk/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build the Release framework
+        # The Xcode target links a prebuilt ComposeApp.framework. This also compiles the
+        # AVPlayerBridge cinterop, assembles the Compose resources and writes Secrets.xcconfig.
+        run: bash .github/scripts/gradle-ci.sh :composeApp:linkReleaseFrameworkIosArm64
+
+      - name: Generate the Xcode project
+        # The .xcodeproj is gitignored and regenerated from iosApp/project.yml every build.
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          (cd iosApp && xcodegen generate)
+
+      - name: Install codemagic-cli-tools
+        if: env.HAVE_SIGNING == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cli-tools"
+          "$RUNNER_TEMP/cli-tools/bin/pip" install --quiet codemagic-cli-tools==0.73.1
+          echo "$RUNNER_TEMP/cli-tools/bin" >> "$GITHUB_PATH"
+
+      - name: Create the signing keychain, certificate and profile
+        if: env.HAVE_SIGNING == 'true'
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APP_STORE_CONNECT_KEY_IDENTIFIER }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          CERTIFICATE_PRIVATE_KEY: ${{ secrets.IOS_CERTIFICATE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          keychain initialize --path "$RUNNER_TEMP/ios-signing.keychain-db"
+          # An App Store profile resolves to an Apple Distribution certificate. The first run creates
+          # one for IOS_CERTIFICATE_PRIVATE_KEY; later runs find it, and the profile, by that key.
+          app-store-connect fetch-signing-files "$BUNDLE_ID" \
+            --platform IOS \
+            --type IOS_APP_STORE \
+            --strict-match-identifier \
+            --certificate-key @env:CERTIFICATE_PRIVATE_KEY \
+            --create
+          keychain add-certificates --path "$RUNNER_TEMP/ios-signing.keychain-db"
+          security find-identity -v -p codesigning "$RUNNER_TEMP/ios-signing.keychain-db"
+          xcode-project use-profiles --project iosApp/ICSApp.xcodeproj
+
+      - name: Pick the next TestFlight build number
+        id: build
+        # codemagic.yaml's rule: the highest iOS build number across all versions, plus one.
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APP_STORE_CONNECT_KEY_IDENTIFIER }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAVE_SIGNING" != true ]]; then
+            echo "IOS_BUILD_NUMBER=1" >> "$GITHUB_ENV"
+            echo "build_number=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          app_id=$(app-store-connect apps list --bundle-id-identifier "$BUNDLE_ID" --strict-match-identifier --json | jq -er '.[0].id')
+          latest=$(app-store-connect get-latest-build-number "$app_id" --platform IOS --all-versions)
+          latest=${latest:-0}
+          [[ "$latest" =~ ^[0-9]+$ ]] || { echo "::error::expected an integer TestFlight build number, got '$latest'"; exit 1; }
+          echo "IOS_BUILD_NUMBER=$((10#$latest + 1))" >> "$GITHUB_ENV"
+          echo "build_number=$((10#$latest + 1))" >> "$GITHUB_OUTPUT"
+          echo "Building iOS build $((10#$latest + 1)) (latest on App Store Connect: $latest)"
+
+      - name: Archive and export the .ipa
+        if: env.HAVE_SIGNING == 'true'
+        # COMPILER_INDEX_STORE_ENABLE=NO is the flag's default, restated because passing
+        # --archive-xcargs replaces the default rather than adding to it.
+        run: |
+          xcode-project build-ipa \
+            --project iosApp/ICSApp.xcodeproj \
+            --scheme ICSApp \
+            --config Release \
+            --archive-directory build/ios \
+            --ipa-directory build/ios/ipa \
+            --archive-xcargs "MARKETING_VERSION=$VERSION_NAME CURRENT_PROJECT_VERSION=$IOS_BUILD_NUMBER COMPILER_INDEX_STORE_ENABLE=NO"
+
+      - name: Archive unsigned (no signing secrets)
+        if: env.HAVE_SIGNING != 'true'
+        run: |
+          xcodebuild archive \
+            -project iosApp/ICSApp.xcodeproj \
+            -scheme ICSApp \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/ios/ICSApp.xcarchive \
+            MARKETING_VERSION="$VERSION_NAME" \
+            CURRENT_PROJECT_VERSION="$IOS_BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Upload to TestFlight
+        if: env.UPLOAD == 'true'
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APP_STORE_CONNECT_KEY_IDENTIFIER }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          IFS=, read -ra groups <<<"$BETA_GROUPS"
+          # --testflight is codemagic.yaml's submit_to_testflight: true.
+          app-store-connect publish \
+            --path "build/ios/ipa/*.ipa" \
+            --testflight \
+            --beta-group "${groups[@]}" \
+            --max-build-processing-wait 60
+
+      - name: Keep the .ipa and dSYMs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-app-store-ipa
+          # build-ipa gives the archive a random suffix (ICSApp_<random>.xcarchive).
+          path: |
+            build/ios/ipa/*.ipa
+            build/ios/*.xcarchive/dSYMs/*.dSYM
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Remove the signing keychain
+        if: always() && env.HAVE_SIGNING == 'true'
+        run: |
+          keychain use-login || true
+          security delete-keychain "$RUNNER_TEMP/ios-signing.keychain-db" 2>/dev/null || true
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### iOS build"
+            echo "- Version: ${VERSION_NAME:-not picked} (build ${IOS_BUILD_NUMBER:-not picked})"
+            if [[ "${HAVE_SIGNING:-false}" == true ]]; then echo "- Signed for the App Store"; else echo "- **Archived unsigned** (no App Store Connect secrets): nothing to upload"; fi
+            if [[ "$UPLOAD" == true ]]; then echo "- Upload to TestFlight (${BETA_GROUPS}): requested"; else echo "- Build only: nothing uploaded"; fi
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -23,6 +23,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check retry behavior
         run: python3 .github/scripts/test_gradle_ci.py
+      - name: Test the release version tools
+        run: python3 -m unittest discover -s tools/release
 
   eval-tests:
     name: Caption eval tests
