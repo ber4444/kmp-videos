@@ -104,7 +104,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.livingpresence.inner.circle.squared
         # See the CFBundleShortVersionString / CFBundleVersion note above.
-        MARKETING_VERSION: "1.3"
+        MARKETING_VERSION: "1.4"
         CURRENT_PROJECT_VERSION: "3"
         # ics_ios/Assets.xcassets holds the golden bark on white — the same
         # artwork androidApp draws its adaptive icon from (res/drawable/ypf.png

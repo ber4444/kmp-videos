@@ -36,7 +36,7 @@ android {
         // Play + 1>, looked up at build time, so a scheduled build never collides
         // with the last upload and nobody has to bump this by hand each week.
         versionCode = providers.gradleProperty("versionCode").map(String::toInt).getOrElse(7016)
-        versionName = "8.1.4"
+        versionName = "1.4"
     }
 
     buildFeatures {

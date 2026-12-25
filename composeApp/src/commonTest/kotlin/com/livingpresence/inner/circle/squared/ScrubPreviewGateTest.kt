@@ -3,6 +3,7 @@ package com.livingpresence.inner.circle.squared
 import com.livingpresence.mediakit.ProbedRendition
 import com.livingpresence.mediakit.RenditionTier
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -51,5 +52,36 @@ class ScrubPreviewGateTest {
         assertTrue(mayDownloadOn(p720, renditions = null))
         assertTrue(gate.mayDownload(0.0, ladder))
         assertTrue(mayDownloadOn(p160, renditions = listOf(p160, audio)), "the only video tier says nothing about the link")
+    }
+
+    private fun mayDownloadAt(linkKbps: Int, tier: ProbedRendition) =
+        gate.mayDownload(tier.bandwidthBitsPerSecond.toDouble(), ladder, linkBitrate = linkKbps * 1000.0)
+
+    @Test
+    fun aMeasuredLinkNeedsRoomBesideTheVideo() {
+        assertFalse(mayDownloadAt(1_250, p720), "720p takes nearly all of it")
+        assertTrue(mayDownloadAt(1_750, p720))
+        assertFalse(mayDownloadAt(820, p360))
+        assertTrue(mayDownloadAt(1_250, p360))
+    }
+
+    @Test
+    fun aViewerWhoChoseTheLowestTierOnAFastLinkStillGetsPreviews() {
+        assertTrue(mayDownloadAt(5_000, p160))
+        gate.timedOut()
+        assertFalse(mayDownloadAt(5_000, p160))
+    }
+
+    @Test
+    fun aLinkNotMeasuredYetLeavesItToTheTier() {
+        assertTrue(gate.mayDownload(p360.bandwidthBitsPerSecond.toDouble(), ladder, linkBitrate = Double.NaN))
+        assertFalse(gate.mayDownload(p160.bandwidthBitsPerSecond.toDouble(), ladder, linkBitrate = 0.0))
+    }
+
+    @Test
+    fun nearbySpotsShareAPreview() {
+        assertEquals(600_000L, scrubPreviewPosition(600_000L))
+        assertEquals(600_000L, scrubPreviewPosition(601_999L))
+        assertEquals(602_000L, scrubPreviewPosition(602_000L))
     }
 }
