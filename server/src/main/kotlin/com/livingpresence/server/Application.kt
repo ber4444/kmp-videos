@@ -67,6 +67,7 @@ fun Application.module(
         demoVideosUrl = config.demoVideosUrl,
     ),
     concerts: ConcertCatalog = ConcertCatalog(httpClient, config.concertsManifestUrl),
+    upcomingConcerts: UpcomingConcerts = UpcomingConcerts(httpClient, config.concertCalendarUrls),
 ) {
     val tokens = SonioxTokenService(httpClient, config)
     // Made from the key this service can't boot without, so both machines sign alike
@@ -148,6 +149,15 @@ fun Application.module(
             )
             requestKey { call -> call.clientKey() }
         }
+        // Asked together with the list each time, so sharing its bucket would halve
+        // how often a viewer can refresh.
+        register(RateLimitName(UPCOMING_CONCERTS_LIMIT)) {
+            rateLimiter(
+                limit = config.rateLimit,
+                refillPeriod = config.rateLimitRefillSeconds.seconds,
+            )
+            requestKey { call -> call.clientKey() }
+        }
         // A player fetches a playlist and a segment every few seconds, and a
         // download fetches segments as fast as the connection allows, so this
         // bucket is per minute and far larger than the others.
@@ -218,6 +228,9 @@ fun Application.module(
         rateLimit(RateLimitName(CONCERTS_LIMIT)) {
             get(CONCERTS_MANIFEST_PATH) { concertRelay.respondManifest(call) }
         }
+        rateLimit(RateLimitName(UPCOMING_CONCERTS_LIMIT)) {
+            get(UPCOMING_CONCERTS_PATH) { call.respondUpcomingConcerts(upcomingConcerts) }
+        }
         rateLimit(RateLimitName(CONCERT_RELAY_LIMIT)) {
             get("$CONCERTS_RELAY_PREFIX/{path...}") {
                 concertRelay.relay(call, call.parameters.getAll("path").orEmpty())
@@ -229,6 +242,7 @@ fun Application.module(
 private const val TEMPORARY_KEY_LIMIT = "temporary-key"
 private const val FEED_POLICY_LIMIT = "feed-policy"
 private const val CONCERTS_LIMIT = "concerts"
+private const val UPCOMING_CONCERTS_LIMIT = "upcoming-concerts"
 private const val CONCERT_RELAY_LIMIT = "concert-relay"
 
 /** Below this a playlist is a few lines, and gzip would save little or nothing. */

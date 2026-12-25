@@ -280,7 +280,7 @@ class ConcertRelay(
  * CORS plugin has already answered for an allowed origin, because a second
  * `Access-Control-Allow-Origin` header makes the browser reject both.
  */
-private fun ApplicationCall.allowAnyOrigin() {
+internal fun ApplicationCall.allowAnyOrigin() {
     if (response.headers[HttpHeaders.AccessControlAllowOrigin] == null) {
         response.header(HttpHeaders.AccessControlAllowOrigin, "*")
     }

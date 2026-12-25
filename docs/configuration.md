@@ -62,7 +62,9 @@ authorizes each viewer.
 **Concerts** need no account. The app reads `GET /v1/concerts/manifest.txt` from `:server`, and every
 URL on that list points back at `:server`, which serves the listed streams itself
 ([server/README.md](../server/README.md#concerts)). Concerts have their own download and thumbnail
-IDs, their offline fallback leaves out member downloads, and they never run captions.
+IDs, their offline fallback leaves out member downloads, and they never run captions. Their page also
+says when the next videos will be available, from the start times `:server` gives at
+`GET /v1/concerts/upcoming`. When it can't get them, the page simply has no note.
 
 The service is a dependency of playback, not just of captions. The apps tell an outage from an
 eviction: a `403` clears the stored session, while an unreachable service, or a `503` when Discord
