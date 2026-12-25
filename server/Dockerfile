@@ -1,6 +1,10 @@
 # Build the fat-ish distribution with Gradle, then run it on a JRE-only image so
 # the Soniox key never sits in a layer alongside a toolchain that could print it.
-FROM eclipse-temurin:21-jdk AS build
+#
+# Both images are pinned to a digest because their tags move, so an unpinned deploy takes
+# whatever was published that day. Dependabot (.github/dependabot.yml) raises the digests,
+# as a pinned image gets no security fixes by itself.
+FROM eclipse-temurin:21-jdk@sha256:a23dfdaf46f0fed2a5332565fe504fc02cfe0149ca68f6a58722ab96020cf68d AS build
 WORKDIR /src
 
 # Copy the wrapper and build scripts first so dependency resolution caches across
@@ -20,7 +24,7 @@ RUN ./gradlew --no-daemon -PserverOnly=true :server:dependencies --configuration
 COPY server/src ./server/src
 RUN ./gradlew --no-daemon -PserverOnly=true :server:installDist
 
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:21-jre@sha256:29a28010cbba870b62ada5c495c258393aef8476c9ba886059de4901024bbd6b
 WORKDIR /app
 COPY --from=build /src/server/build/install/server ./
 ENV PORT=8080

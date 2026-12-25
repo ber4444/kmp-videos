@@ -31,3 +31,13 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  # The token server's base images, which server/Dockerfile pins to digests. Java 21 is the
+  # ceiling everywhere (see "Toolchain" in CLAUDE.md), so only newer builds of 21 are offered.
+  - package-ecosystem: "docker"
+    directory: "/server"
+    schedule:
+      interval: "weekly"
+    ignore:
+      - dependency-name: "eclipse-temurin"
+        update-types: ["version-update:semver-major"]
