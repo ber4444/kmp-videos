@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -40,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,6 +71,8 @@ internal fun LiveEventsGallery(
     downloadStates: Map<Int, EventDownloadState>? = null,
     onDownload: ((EventInfo) -> Unit)? = null,
     onRemoveDownload: ((Int) -> Unit)? = null,
+    /** When there will be more to watch: above the tiles, or under the empty state's text. */
+    upcoming: UpcomingNote? = null,
     /** The error state's button, for an error a retry would not clear. */
     errorActionLabel: String = "Retry",
     onErrorAction: () -> Unit = onRetry,
@@ -103,15 +107,23 @@ internal fun LiveEventsGallery(
                     downloadStates = downloadStates,
                     onDownload = onDownload,
                     onRemoveDownload = onRemoveDownload,
+                    upcoming = upcoming,
                 )
             }
 
             else -> {
-                Text(
-                    text = "No events available",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "No events available",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    if (upcoming != null) UpcomingNoteText(upcoming, textAlign = TextAlign.Center)
+                }
             }
         }
     }
@@ -125,6 +137,7 @@ private fun EventFeed(
     downloadStates: Map<Int, EventDownloadState>?,
     onDownload: ((EventInfo) -> Unit)?,
     onRemoveDownload: ((Int) -> Unit)?,
+    upcoming: UpcomingNote?,
 ) {
     // Inset as *content* padding rather than as a modifier: the grid then fills
     // the window and its tiles scroll under the status bar, instead of the
@@ -134,11 +147,12 @@ private fun EventFeed(
     val layoutDirection = LocalLayoutDirection.current
     // A keyed grid holds on to its first visible item, so events that a reload
     // adds at the front (a live event, or the whole feed over the downloads shown
-    // offline) would land above the screen. Someone at the top stays at the top;
+    // offline) would land above the screen, and so would the note, which arrives on
+    // its own, usually after the events. Someone at the top stays at the top;
     // further down, the keys keep their place. It has to happen before the new
     // list is measured, hence not an effect.
     val gridState = rememberLazyGridState()
-    remember(events) {
+    remember(events, upcoming != null) {
         Snapshot.withoutReadObservation {
             val atTop = gridState.firstVisibleItemIndex == 0 &&
                 gridState.firstVisibleItemScrollOffset == 0
@@ -159,6 +173,12 @@ private fun EventFeed(
         horizontalArrangement = Arrangement.spacedBy(GRID_GUTTER),
         verticalArrangement = Arrangement.spacedBy(GRID_GUTTER),
     ) {
+        if (upcoming != null) {
+            item(key = UPCOMING_NOTE_KEY, span = { GridItemSpan(maxLineSpan) }) {
+                // The gallery's Back button floats over this corner.
+                UpcomingNoteText(upcoming, modifier = Modifier.padding(end = EXIT_BUTTON_SPACE))
+            }
+        }
         items(events, key = { it.eventNumber }) { event ->
             LiveEventTile(
                 event = event,
@@ -167,6 +187,33 @@ private fun EventFeed(
                 onDownload = onDownload,
                 onRemoveDownload = onRemoveDownload,
                 modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun UpcomingNoteText(
+    note: UpcomingNote,
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign = TextAlign.Start,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = note.next,
+            modifier = Modifier.fillMaxWidth(),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = textAlign,
+        )
+        if (note.later != null) {
+            Text(
+                text = note.later,
+                modifier = Modifier.fillMaxWidth(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = textAlign,
             )
         }
     }
@@ -303,3 +350,9 @@ private fun pad2(value: Long): String =
 
 /** Gutter between tiles, and the minimum margin around the grid. */
 private val GRID_GUTTER = 16.dp
+
+/** Grid key of the note above the tiles. The tiles' keys are event numbers. */
+private const val UPCOMING_NOTE_KEY = "upcoming"
+
+/** Width of the button `GalleryScreen` floats over the top-end corner, with a margin. */
+private val EXIT_BUTTON_SPACE = 72.dp

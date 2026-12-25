@@ -15,6 +15,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 /**
  * Tests [MainViewModel] state transitions: gallery visibility,
@@ -186,6 +187,46 @@ class MainViewModelTest {
 
         assertEquals(FeedSource.CONCERTS, vm.uiState.value.feedSource)
         assertEquals(listOf(1_000_000), vm.uiState.value.availableEvents.map { it.eventNumber })
+    }
+
+    @Test
+    fun theNextConcertsDatesComeWithTheConcertsAndLeaveWithThem() = runTest {
+        var dates: List<Instant>? = listOf(Instant.parse("2026-12-27T22:30:00Z"))
+        val repo = object : VideoRepository(FakeHttpClient) {
+            override suspend fun loadEvents(forceRefresh: Boolean): List<EventInfo> = emptyList()
+            override suspend fun loadUpcomingConcerts(): List<Instant>? = dates
+        }
+        val vm = MainViewModel(repo)
+        assertEquals(emptyList(), vm.uiState.value.upcomingConcerts, "the member feed has no such note")
+
+        vm.openFeed(FeedSource.CONCERTS)
+        assertEquals(dates, vm.uiState.value.upcomingConcerts)
+
+        dates = null
+        vm.retryLoadingVideos()
+        assertEquals(1, vm.uiState.value.upcomingConcerts.size, "a failed refresh keeps the dates")
+
+        vm.openFeed(FeedSource.DISCORD)
+        assertEquals(emptyList(), vm.uiState.value.upcomingConcerts)
+    }
+
+    /** The note is an extra: the concerts show without waiting for it. */
+    @Test
+    fun aSlowAnswerAboutTheNextConcertsDoesNotHoldUpTheConcerts() = runTest {
+        val answer = CompletableDeferred<List<Instant>>()
+        val concert = EventInfo(eventNumber = 1_000_000, isLive = false, durationMs = 1_000)
+        val repo = object : VideoRepository(FakeHttpClient) {
+            override suspend fun loadEvents(forceRefresh: Boolean): List<EventInfo> = listOf(concert)
+            override suspend fun loadUpcomingConcerts(): List<Instant> = answer.await()
+        }
+
+        val vm = MainViewModel(repo, initialFeedSource = FeedSource.CONCERTS)
+
+        assertEquals(listOf(concert), vm.uiState.value.availableEvents)
+        assertFalse(vm.uiState.value.isLoadingVideos)
+        answer.complete(listOf(Instant.parse("2026-12-27T22:30:00Z")))
+        assertEquals(1, vm.uiState.value.upcomingConcerts.size)
+        assertEquals(listOf(concert), vm.uiState.value.availableEvents)
     }
 
     /**

@@ -32,6 +32,7 @@ opens a socket, and what it gets back is bounded four ways — the key is
 POST /v1/soniox/temporary-key   ->  201 {"api_key": "...", "expires_at": "..."}
 GET  /v1/feed/policy            ->  200 {"stream_host": "...", "manifest_url": "..."}
 GET  /v1/concerts/manifest.txt  ->  200 text/plain, one "<url> <title>" per line
+GET  /v1/concerts/upcoming      ->  200 {"dates": ["2026-12-27T22:30:00Z", ...]}
 GET  /v1/concerts/relay/…       ->  the listed concert's playlists and segments
 GET  /health                    ->  200 {"status": "ok"}
 ```
@@ -45,7 +46,7 @@ stop).
 addresses, not permissions: the apps hold no stream host and no manifest URL of
 their own, so an account handed neither cannot reach the catalogue at all. This
 route **is** the Apollo membership check — see [Feed policy](#feed-policy).
-The two `/v1/concerts` routes need no account; see [Concerts](#concerts).
+The `/v1/concerts` routes need no account; see [Concerts](#concerts).
 
 ## Deploy
 
@@ -105,6 +106,7 @@ its environment, so a missing secret fails the deploy rather than serving errors
 | `RATE_LIMIT` | `30` | Minted keys per client per window. |
 | `RATE_LIMIT_REFILL_SECONDS` | `300` | |
 | `CONCERTS_MANIFEST_URL` | *(empty)* | Raw URL of the concert list, in the extras manifest format. Read only by this service. Empty turns Concerts off: the list route answers `503`. |
+| `CONCERT_CALENDAR_URLS` | *(empty)* | Comma-separated public web pages that say when the next concerts are. Read only by this service. Empty turns the app's note off: the dates route answers `503`. |
 | `RELAY_RATE_LIMIT` | `3000` | Concert requests per client per **minute**. Sized for a download on a fast connection, which fetches segments back to back. |
 
 ## Authorization
@@ -229,7 +231,7 @@ locked out permanently by a bad deploy, but nobody watches anything during one.
 
 ## Concerts
 
-Concerts are the option for viewers without a Discord account. Both routes are
+Concerts are the option for viewers without a Discord account. All three routes are
 unauthenticated by design.
 
 `/v1/concerts/manifest.txt` reads the list at `CONCERTS_MANIFEST_URL` (cached for
@@ -280,6 +282,31 @@ fly secrets set CONCERTS_MANIFEST_URL=https://gist.githubusercontent.com/…/raw
 Use a secret gist raw URL *without* the revision hash, so editing the gist
 changes the list without a deploy.
 
+**When the next concerts are.** `/v1/concerts/upcoming` gives the start times still to
+come, and the app's Concerts page turns them into a note ("Next video available
+Sunday, December 27 at 2:30 PM") in the viewer's own time zone. `UpcomingConcerts`
+reads them from the pages at `CONCERT_CALENDAR_URLS`, once an hour. The app must not
+say where the dates come from, so the answer holds times only, and the addresses belong
+in `fly secrets` rather than in this public repository:
+
+```bash
+fly secrets set CONCERT_CALENDAR_URLS=https://site.example/calendar,https://site.example/ \
+    --app apollo-videos-tokens
+```
+
+- It looks for a weekday, a date and a time in the page's text ("Saturday, January 2,
+  2027 5:00 PM", "Sunday, December 27th at 2:30 pm"), so any page that writes dates that
+  way will do, and an event that isn't in the calendar can come from another page. It
+  takes *every* such date, so don't list a page that also gives times for other things.
+- The pages name no time zone. The times are read as California's.
+- A page that can't be read keeps the dates it last gave. The log says how many dates
+  each page had, past ones included: `Concert calendar page 1: 6 dates`. A calendar
+  that drops to 0 has probably changed how it writes them.
+- Check the site's `robots.txt` before listing an address. Calendars often have JSON and
+  iCal versions that it asks programs to leave alone.
+- A date is a promise that somebody still has to keep: the concert itself appears only
+  once it is on the list at `CONCERTS_MANIFEST_URL`.
+
 **Cost.** Concert video is served through this machine, so Fly bills its egress:
 roughly 1 GB per viewer-hour at the top rendition. Segments are buffered whole
 (a few hundred KB each) rather than streamed. While anyone is watching, the
@@ -292,4 +319,5 @@ ask while segments never are, range requests pass through, only listed concerts
 are served, names this service didn't hand out are refused, names from before a
 restart still work, an unset list is a `503`, a failed refresh keeps the last
 list, and a concert whose recording is gone (`404`) is left out of the list while
-any other source failure keeps it. `RelayLinksTest` covers the signing.
+any other source failure keeps it. `RelayLinksTest` covers the signing, and
+`UpcomingConcertsTest` the dates.

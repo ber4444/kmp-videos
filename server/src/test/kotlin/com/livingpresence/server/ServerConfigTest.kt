@@ -114,4 +114,14 @@ class ServerConfigTest {
 
         assertEquals(listOf("https://apollo.example", "https://staging.example"), config.allowedOrigins)
     }
+
+    @Test
+    fun readsTheConcertCalendarPagesAsAList() {
+        val config = ServerConfig.fromEnvironment {
+            if (it == "CONCERT_CALENDAR_URLS") " https://a.example/calendar, https://a.example/ ," else configured(it)
+        }
+
+        assertEquals(listOf("https://a.example/calendar", "https://a.example/"), config.concertCalendarUrls)
+        assertEquals(emptyList(), ServerConfig.fromEnvironment { configured(it) }.concertCalendarUrls)
+    }
 }

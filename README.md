@@ -11,8 +11,9 @@ Read about it: [Live, translated captions on mobile video](https://medium.com/pr
 
 ## Features
 
-- **Public concerts or Discord sign-in.** *Concerts* plays public videos with no account. *Connect to
-  Discord* opens the Apollo member feed after `:server` confirms membership (OAuth2 with PKCE).
+- **Public concerts or Discord sign-in.** *Concerts* plays public videos with no account and says when
+  the next ones will be available. *Connect to Discord* opens the Apollo member feed after `:server`
+  confirms membership (OAuth2 with PKCE).
 - **Adaptive streaming.** Client-side ABR synthesized from four unadvertised sibling renditions, with
   the quality capped to the size of the surface.
 - **Live and recorded playback.** Live or VOD is inferred from the playlist. Live events get a LIVE
