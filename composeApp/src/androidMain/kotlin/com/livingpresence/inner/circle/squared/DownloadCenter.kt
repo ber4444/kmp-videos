@@ -175,9 +175,8 @@ internal class DownloadCenter private constructor(
     }
 
     /**
-     * Enqueue a download for [event] at [tier] (default 360p for size). An older recording
-     * downloaded from the same address keeps its number, its files and its place in the
-     * offline gallery.
+     * Enqueue a download for [event] at [tier] (default 360p for size). It gets a number of
+     * its own if another recording's download has the event's: see [numberForDownloading].
      */
     fun enqueue(event: EventInfo, tier: RenditionTier = RenditionTier.P360) {
         require(!event.isLive) { "Cannot download a live (unbounded) event." }

@@ -77,14 +77,15 @@ internal actual fun PlatformPlayerScreen(
     captionsAvailable: Boolean,
     onClose: () -> Unit,
 ) {
-    WasmPlayerScreen(url, captionsAvailable, onClose)
+    // A download's tile has its tagged URL.
+    WasmPlayerScreen(RecordingTag.strip(url), captionsAvailable, onClose)
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal actual fun LiveEventThumbnail(
     event: EventInfo,
-    mayCapture: Boolean, // Always: the web keeps no downloads.
+    mayCapture: Boolean, // Always: here a download's tile plays the stream, not a file.
     contentDescription: String?,
     modifier: Modifier,
 ) {

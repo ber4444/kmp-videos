@@ -5,7 +5,9 @@ import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.ExtraVideoCatalog
 import com.livingpresence.mediakit.MediaKitConfig
 import com.livingpresence.mediakit.RenditionTier
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 
 /**
  * Per-event download state surfaced to the UI (common shape across platforms).
@@ -81,6 +83,24 @@ internal interface DownloadController {
 
     /** Refresh the state snapshot from the underlying download manager. */
     fun refresh()
+}
+
+/**
+ * Removes each download as soon as a newer video is known to be at its address
+ * ([replacedBy]), for as long as it is collected. The new one is not downloaded in its place:
+ * its tile offers that, and it is the viewer's data to spend.
+ *
+ * @param feed What the feeds were last seen to hold: [PublishedFeed.lastLoaded].
+ * @param playing The URL in the player, or null. A download is left alone while its address
+ *   is playing. With its files gone the player would go on from the network, where the
+ *   new video's segments may have the same names.
+ */
+internal suspend fun DownloadController.removeReplaced(feed: Flow<List<EventInfo>>, playing: Flow<String?>) {
+    combine(feed, states, playing) { events, downloads, url ->
+        downloads.values.replacedBy(events)
+            .filterNot { url != null && SavedDownloads.sameStream(it.streamUrl, url) }
+            .map { it.eventNumber }
+    }.collect { it.forEach(::remove) }
 }
 
 /** Platform download-controller factory. Android wires the DownloadCenter; wasmJs is a no-op. */

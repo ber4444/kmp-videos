@@ -7,10 +7,12 @@ import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.readValue
 import kotlinx.cinterop.useContents
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import platform.AVFoundation.AVAssetDownloadDelegateProtocol
 import platform.AVFoundation.AVAssetDownloadTask
 import platform.AVFoundation.AVAssetDownloadURLSession
@@ -120,6 +122,7 @@ internal object IOSDownloads : DownloadController {
 
     init {
         refresh()
+        MainScope().launch { removeReplaced(PublishedFeed.lastLoaded, IosPlaybackEngine.playingUrl) }
         session.getAllTasksWithCompletionHandler { running ->
             NSOperationQueue.mainQueue.addOperationWithBlock {
                 running.orEmpty().forEach { reattach(it as? AVAssetDownloadTask) }
@@ -128,7 +131,7 @@ internal object IOSDownloads : DownloadController {
     }
 
     override fun enqueue(event: EventInfo, tier: DownloadQuality) {
-        // An older recording downloaded from the same address keeps its number and its file.
+        // A number of its own if another recording's download has the event's.
         val number = _states.value.numberForDownloading(event)
         if (event.isLive || tasks.containsKey(number)) return
         // The feed ID may be synthetic even when the URL names a numbered stream.

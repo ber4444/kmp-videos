@@ -4,6 +4,11 @@ package com.livingpresence.inner.circle.squared
 
 import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.RenditionTier
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSHomeDirectory
 import platform.Foundation.NSUserDefaults
@@ -11,15 +16,18 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 /**
  * What plays at an address with a finished download of an older concert. The packages are
  * empty folders: which one is picked is decided before anything opens it.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 internal class ReusedAddressTest {
 
     private val engine = IosPlaybackEngine
@@ -107,6 +115,44 @@ internal class ReusedAddressTest {
         assertNotSame(first, second)
         assertNull(second.localFile)
     }
+
+    /** The file goes too, not only its entry. The same for a member's event at the address. */
+    @Test
+    fun aNewVideoAtTheAddressRemovesTheFileOfTheOldOne() = runTest {
+        val elsewhere = tagged.copy(eventNumber = 7, streamUrl = tagged.streamUrl.replace("event15", "event7"), relativePath = "$folder/other.movpkg")
+        NSFileManager.defaultManager.createDirectoryAtPath(
+            "${NSHomeDirectory()}/${elsewhere.relativePath}", withIntermediateDirectories = true, attributes = null, error = null,
+        )
+        save(tagged, elsewhere)
+        val feed = MutableStateFlow(listOf(sundayLive))
+        val playing = MutableStateFlow<String?>(null)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { IOSDownloads.removeReplaced(feed, playing) }
+        assertTrue(exists(tagged), "the new one hasn't ended")
+
+        feed.value = listOf(saturday.copy(durationMs = 5_103_100))
+
+        assertFalse(exists(tagged))
+        assertTrue(exists(elsewhere))
+        assertEquals(setOf(7), IOSDownloads.states.value.keys)
+        IOSDownloads.refresh()
+        assertEquals(setOf(7), IOSDownloads.states.value.keys, "not after a restart either")
+    }
+
+    @Test
+    fun aDownloadKeepsItsFileWhileItPlays() = runTest {
+        save(tagged)
+        engine.open(tagged.streamUrl)
+        val feed = MutableStateFlow(listOf(saturday.copy(durationMs = 5_103_100)))
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { IOSDownloads.removeReplaced(feed, engine.playingUrl) }
+        assertTrue(exists(tagged))
+
+        engine.stop()
+
+        assertFalse(exists(tagged))
+    }
+
+    private fun exists(download: SavedDownload) =
+        NSFileManager.defaultManager.fileExistsAtPath("${NSHomeDirectory()}/${download.relativePath}")
 
     @Test
     fun aNewConcertDoesNotShowTheDownloadsTick() {

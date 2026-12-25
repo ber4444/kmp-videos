@@ -219,6 +219,12 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   don't strip it there: without it, downloading the new concert read the old one's playlist
   from the cache and saved the old recording again. A download from before the tag is measured
   from its own media.
+  Once a newer video is at the address, the older download is removed (`replacedBy`,
+  `removeReplaced`), in every feed alike, and the new one is left for the viewer to download.
+  Removing needs proof: a *finished* recording more than a minute longer or shorter. A failed
+  or offline check is none, nor is a live stream, as a cut-off playlist looks live too. A
+  download that is playing is removed only after it stops. Every feed load has to reach
+  `PublishedFeed`, or nothing is removed.
 - **Security dependency floors are listed three times**: the `buildscript` block in
   `settings.gradle.kts`, the `buildscript` block in `build.gradle.kts`, and
   `forceSecurityPatchedVersions()` in `build.gradle.kts`. To raise a floor, change

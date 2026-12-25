@@ -1,9 +1,12 @@
 package com.livingpresence.inner.circle.squared
 
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Owns playback on iOS, as `PlaybackService` does on Android: one stream at a time, played
@@ -20,6 +23,9 @@ internal object IosPlaybackEngine : PlayerTransport {
 
     /** What is playing now, for everything but the player screen, which reads [IosPlayback]. */
     val state: StateFlow<EngineState> = mutableState.asStateFlow()
+
+    /** The URL that is playing, or null. A download isn't removed while its address plays. */
+    val playingUrl: Flow<String?> = state.map { it.item?.url }.distinctUntilChanged()
 
     private var current: IosPlayback? = null
     private var nowPlaying: NowPlayingPublisher? = null

@@ -32,6 +32,8 @@ internal class CarCatalog(
     private val publishedFeed: StateFlow<List<EventInfo>> = PublishedFeed.events,
     /** Emits when the phone gets a working network. See [networkReturns]. */
     private val networkReturns: Flow<Unit> = emptyFlow(),
+    /** Told of the concerts this loads itself: a download may be out of date. */
+    private val onLoaded: (List<EventInfo>) -> Unit = PublishedFeed::noteLoaded,
 ) {
     private var concerts: Pair<String, ExtraVideoCatalog>? = null
     private val lock = Mutex()
@@ -69,7 +71,7 @@ internal class CarCatalog(
                 ?: ExtraVideoCatalog(httpClient = httpClient, manifestUrl = manifestUrl)
                     .also { concerts = manifestUrl to it }
         }
-        return knownRecordings.fillIn(catalog.loadExtras()).asConcerts()
+        return knownRecordings.fillIn(catalog.loadExtras()).asConcerts().also(onLoaded)
     }
 
     suspend fun find(eventNumber: Int): EventInfo? = events().firstOrNull { it.eventNumber == eventNumber }
