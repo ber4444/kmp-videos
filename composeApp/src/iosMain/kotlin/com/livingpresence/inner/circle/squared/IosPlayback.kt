@@ -63,16 +63,23 @@ internal class IosPlayback(
 ) : PlayerTransport {
     private val url = item.url
 
-    // A downloaded stream plays from its package, so it works offline. Online it
+    // A downloaded recording plays from its package, so it works offline. Online it
     // trades the ladder for the downloaded rendition, the trade the viewer
     // made by downloading it.
-    private val localFile = IOSDownloads.localFileFor(url)
+    val localFile: NSURL? = IOSDownloads.localFileFor(item)
     private val nsUrl = localFile ?: NSURL.URLWithString(url) ?: NSURL.URLWithString("")!!
 
     // A numbered event streamed from the network plays the synthesized ladder,
     // so its player starts empty until the ladder is resolved (see [loadLadder]).
     private val streamsLadder = localFile == null && parseEventNumber(url) != null
     private val liveEdgeKeeper = LiveEdgeKeeper()
+
+    /**
+     * Whether scrub previews may come from the network. Not for a download opened from the
+     * offline gallery, which isn't in the feed: by now its address may show another concert.
+     */
+    val mayCapturePreviews: Boolean = localFile == null || item.eventNumber != null
+
     val bridge: AVPlayerBridge = run {
         configureBackgroundAudio()
         val bridge = if (streamsLadder) AVPlayerBridge() else AVPlayerBridge(uRL = nsUrl)

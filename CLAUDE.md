@@ -207,6 +207,18 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   or wrong badge. The resource link fails if a pinned resource comes out at any
   other ID, for example after Media3 renames the icon. Pin a resource there too if
   something outside the app keeps its ID. The file takes no comments.
+- **Neither an address nor an event number identifies a concert.** Every public concert is
+  published at one of the same two addresses, and its number is its place in the list, which
+  moves. Matched by those, an old download played in place of the next concert and lent it its
+  tick and poster. `RecordingIdentity.kt` (`commonMain`) has the rule both platforms use: a
+  recording is its address plus its length, a live stream is never what was downloaded, and a
+  stream whose length isn't known matches nothing. Look a download up with `downloadOf` or
+  `downloadToPlay`, and cache pictures under `pictureKey`. Titles don't count: they are typed
+  by hand, often late. A download's URL carries the length as a fragment (`#recording=…`,
+  `RecordingTag`), which is never sent to a server. On Android it is part of the cache key, so
+  don't strip it there: without it, downloading the new concert read the old one's playlist
+  from the cache and saved the old recording again. A download from before the tag is measured
+  from its own media.
 - **Security dependency floors are listed three times**: the `buildscript` block in
   `settings.gradle.kts`, the `buildscript` block in `build.gradle.kts`, and
   `forceSecurityPatchedVersions()` in `build.gradle.kts`. To raise a floor, change

@@ -35,6 +35,7 @@ internal class CarCatalog(
 ) {
     private var concerts: Pair<String, ExtraVideoCatalog>? = null
     private val lock = Mutex()
+    private val knownRecordings = KnownRecordings()
 
     /** Whether the last list [events] gave out was empty, as it is with no signal. */
     @Volatile private var cameUpEmpty = false
@@ -68,7 +69,7 @@ internal class CarCatalog(
                 ?: ExtraVideoCatalog(httpClient = httpClient, manifestUrl = manifestUrl)
                     .also { concerts = manifestUrl to it }
         }
-        return catalog.loadExtras().asConcerts()
+        return knownRecordings.fillIn(catalog.loadExtras()).asConcerts()
     }
 
     suspend fun find(eventNumber: Int): EventInfo? = events().firstOrNull { it.eventNumber == eventNumber }

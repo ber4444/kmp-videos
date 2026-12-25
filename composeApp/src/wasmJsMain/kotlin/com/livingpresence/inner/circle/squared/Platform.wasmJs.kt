@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import org.w3c.dom.HTMLVideoElement
+import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.ExtraVideoCatalog
 import com.livingpresence.mediakit.MediaKitConfig
 import com.livingpresence.mediakit.RenditionTier
@@ -82,11 +83,13 @@ internal actual fun PlatformPlayerScreen(
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal actual fun LiveEventThumbnail(
-    eventNumber: Int,
-    streamUrl: String,
+    event: EventInfo,
+    mayCapture: Boolean, // Always: the web keeps no downloads.
     contentDescription: String?,
     modifier: Modifier,
 ) {
+    val eventNumber = event.eventNumber
+    val streamUrl = event.streamUrl
     var bounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
 
     Box(

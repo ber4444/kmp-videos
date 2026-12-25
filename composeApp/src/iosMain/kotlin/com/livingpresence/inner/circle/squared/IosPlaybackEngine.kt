@@ -33,16 +33,26 @@ internal object IosPlaybackEngine : PlayerTransport {
      * screen calls [IosPlayback.attachScreen] once it is up, and [release] as it goes.
      */
     fun open(url: String): IosPlayback {
-        current?.takeIf { it.item.url == url }?.let {
+        val entry = PublishedFeed.findByStreamUrl(url)
+        val item = EngineItem(
+            url,
+            title = entry?.title ?: titleFor(url),
+            eventNumber = entry?.eventNumber,
+            recordingMs = if (entry != null) entry.recordingMs else RecordingTag.lengthIn(url),
+        )
+        playing(item)?.let {
             it.play()
             return it
         }
-        val entry = PublishedFeed.findByStreamUrl(url)
-        return start(
-            EngineItem(url, title = entry?.title ?: titleFor(url), eventNumber = entry?.eventNumber),
-            audioOnly = false,
-            wantsVideo = false,
-        )
+        return start(item, audioOnly = false, wantsVideo = false)
+    }
+
+    /**
+     * The current playback, if it is of [item]. A download is only while it still is what
+     * [item] means: its address may have moved on to the next concert.
+     */
+    private fun playing(item: EngineItem): IosPlayback? = current?.takeIf {
+        it.item.url == item.url && (it.localFile == null || it.localFile == IOSDownloads.localFileFor(item))
     }
 
     /**
@@ -50,7 +60,7 @@ internal object IosPlaybackEngine : PlayerTransport {
      * is downloaded, unless a player screen shows the same stream.
      */
     fun play(item: EngineItem, wantVideo: Boolean) {
-        val playing = current?.takeIf { it.item.url == item.url }
+        val playing = playing(item)
         if (playing != null) {
             playing.showVideoOutsideTheApp(wantVideo)
             playing.play()

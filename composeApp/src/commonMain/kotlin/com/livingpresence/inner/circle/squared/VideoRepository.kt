@@ -47,6 +47,7 @@ internal open class VideoRepository(
     private var events: Pair<String, EventCatalog>? = null
     private var extras: Pair<String, ExtraVideoCatalog>? = null
     private val catalogLock = Mutex()
+    private val knownRecordings = KnownRecordings()
 
     /**
      * The full feed (event number, isLive, duration, title, stream URL): probed
@@ -76,7 +77,7 @@ internal open class VideoRepository(
             runCatching { extraCatalog(policy.manifestUrl)?.loadExtras(forceRefresh).orEmpty() }
                 .getOrDefault(emptyList())
         }
-        val loadedExtras = extraVideos.await()
+        val loadedExtras = knownRecordings.fillIn(extraVideos.await())
         probed.await() + if (source == FeedSource.CONCERTS) loadedExtras.asConcerts() else loadedExtras
     }
 
@@ -168,9 +169,10 @@ internal class FeedRefusedException :
 /**
  * Renumbers a concert manifest's entries into the concert range.
  *
- * [ExtraVideoCatalog] numbers every manifest from the members' extras base, and
- * downloads and thumbnails are keyed by event number, so the public list has to move
- * into a range of its own.
+ * [ExtraVideoCatalog] numbers every manifest from the members' extras base, and a
+ * download's number says whose it is ([visibleIn]), so the public list has to move into
+ * a range of its own. The number is the entry's place in the list as it was served, and
+ * the next concert may get the same one: see [downloadOf].
  */
 internal fun List<EventInfo>.asConcerts(): List<EventInfo> = map { event ->
     event.copy(

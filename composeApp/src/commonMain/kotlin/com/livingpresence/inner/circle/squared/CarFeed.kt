@@ -19,7 +19,7 @@ internal class CarFeed(
     /** Plays the row with [eventNumber]. False if the list has no such row any more. */
     suspend fun play(eventNumber: Int, wantVideo: Boolean): Boolean {
         val event = catalog.find(eventNumber) ?: return false
-        play(EngineItem(event.streamUrl, event.title, event.eventNumber), wantVideo)
+        play(EngineItem(event.streamUrl, event.title, event.eventNumber, event.recordingMs), wantVideo)
         return true
     }
 

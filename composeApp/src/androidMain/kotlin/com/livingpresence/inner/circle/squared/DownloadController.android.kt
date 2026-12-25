@@ -171,6 +171,7 @@ internal fun DownloadCenter.EventDownloadState.toCommon(): EventDownloadState =
         percent = percent,
         streamUrl = streamUrl,
         title = title,
+        measuredMs = measuredMs,
     )
 
 private fun DownloadCenter.DownloadState.toCommon(): DownloadStatus = when (this) {

@@ -33,22 +33,19 @@ class SavedDownloadsTest {
     }
 
     @Test
-    fun theMasterUrlOfANumberedStreamFindsItsDownloadedRendition() {
-        val match = SavedDownloads.matching(
-            "https://public.example/live/event15/playlist.m3u8?DVR",
-            listOf(extra, concert),
-        )
+    fun aDownloadSavedBeforeItWasMeasuredIsStillRead() {
+        val saved = """[{"event_number":1000000,"stream_url":"${concert.streamUrl}","relative_path":"${concert.relativePath}"}]"""
 
-        assertEquals(concert, match)
+        assertEquals(listOf(concert), SavedDownloads.decode(saved))
     }
 
     @Test
     fun anotherStreamNumberOrHostDoesNotMatch() {
-        assertNull(
-            SavedDownloads.matching("https://public.example/live/event1/playlist.m3u8?DVR", listOf(concert)),
+        assertFalse(
+            SavedDownloads.sameStream("https://public.example/live/event1/playlist.m3u8?DVR", concert.streamUrl),
         )
-        assertNull(
-            SavedDownloads.matching("https://other.example/live/event15/playlist.m3u8?DVR", listOf(concert)),
+        assertFalse(
+            SavedDownloads.sameStream("https://other.example/live/event15/playlist.m3u8?DVR", concert.streamUrl),
         )
     }
 
@@ -70,8 +67,9 @@ class SavedDownloadsTest {
 
     @Test
     fun aManifestPlaylistMatchesOnlyItsOwnUrl() {
-        assertEquals(extra, SavedDownloads.matching(extra.streamUrl, listOf(extra)))
-        assertNull(SavedDownloads.matching("https://vod.example/other/playlist.m3u8", listOf(extra)))
+        assertTrue(SavedDownloads.sameStream(extra.streamUrl, extra.streamUrl))
+        assertTrue(SavedDownloads.sameStream(RecordingTag.mark(extra.streamUrl, 60_000), extra.streamUrl))
+        assertFalse(SavedDownloads.sameStream("https://vod.example/other/playlist.m3u8", extra.streamUrl))
     }
 
     @Test

@@ -43,10 +43,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.UIKitView
 import androidx.compose.ui.viewinterop.UIKitInteropProperties
+import com.livingpresence.mediakit.EventInfo
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToLong
+import kotlin.time.Clock
 
 /**
  * iOS actuals (Phase 7): AVPlayer-backed playback with background audio and
@@ -159,7 +161,10 @@ internal actual fun PlatformPlayerScreen(
     // under its own time (#184).
     var preview by remember(url) { mutableStateOf<ScrubPreviewFrame?>(null) }
     val eventNumber = remember(url) { parseEventNumber(url) }
-    
+    val pictureKey = remember(playback) {
+        pictureKey(url, playback.item.recordingMs, Clock.System.now().toEpochMilliseconds())
+    }
+
     val scrubTargetPositionMs = if (isScrubbing && durationMs > 0L) {
         (durationMs * scrubFraction).roundToLong().coerceIn(0L, durationMs)
     } else 0L
@@ -179,10 +184,11 @@ internal actual fun PlatformPlayerScreen(
         // account is issued no host, so only this URL says where `_160p` lives.
         var timedOut = false
         val frame = engine.getFrame(
-            eventNumber,
+            pictureKey,
             previewPositionMs,
             url,
-            mayDownload = previewGate.mayDownload(bridge.indicatedBitRate(), renditions),
+            mayDownload = playback.mayCapturePreviews &&
+                previewGate.mayDownload(bridge.indicatedBitRate(), renditions),
             onTimeout = { timedOut = true },
         )
         if (timedOut) previewGate.timedOut()
@@ -360,16 +366,24 @@ internal actual fun PlatformPlayerScreen(
 
 @Composable
 internal actual fun LiveEventThumbnail(
-    eventNumber: Int,
-    streamUrl: String,
+    event: EventInfo,
+    mayCapture: Boolean,
     contentDescription: String?,
     modifier: Modifier,
 ) {
     val engine = remember { PreviewFrameEngine() }
-    var bitmap by remember(eventNumber) { mutableStateOf<ImageBitmap?>(null) }
+    // The grid reuses this tile for whatever the list shows under the same number next.
+    val pictureKey = remember(event) { event.pictureKey(Clock.System.now().toEpochMilliseconds()) }
+    var bitmap by remember(pictureKey) { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(eventNumber, streamUrl) {
-        bitmap = engine.getFrame(eventNumber, 0L, streamUrl, FramePatience.GALLERY_THUMBNAIL)
+    LaunchedEffect(pictureKey, event.streamUrl, mayCapture) {
+        bitmap = engine.getFrame(
+            pictureKey,
+            0L,
+            event.streamUrl,
+            FramePatience.GALLERY_THUMBNAIL,
+            mayDownload = mayCapture,
+        )
     }
 
     if (bitmap != null) {
