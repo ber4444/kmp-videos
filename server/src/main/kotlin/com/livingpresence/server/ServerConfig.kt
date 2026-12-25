@@ -61,6 +61,12 @@ data class ServerConfig(
      * address. Empty turns Concerts off (the list route answers 503).
      */
     val concertsManifestUrl: String = "",
+    /**
+     * Public web pages that say when the next concerts are, read by
+     * [UpcomingConcerts]. The app shows the times only and never names the pages,
+     * so their addresses stay here. Empty turns the note off (the route answers 503).
+     */
+    val concertCalendarUrls: List<String> = emptyList(),
     val port: Int,
     /**
      * Origins allowed to call the endpoint from a browser. The wasmJs build is a
@@ -121,6 +127,10 @@ data class ServerConfig(
                     .toSet(),
                 demoVideosUrl = env("DEMO_VIDEOS_URL")?.trim().orEmpty(),
                 concertsManifestUrl = env("CONCERTS_MANIFEST_URL")?.trim().orEmpty(),
+                concertCalendarUrls = env("CONCERT_CALENDAR_URLS").orEmpty()
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() },
                 port = env("PORT")?.toIntOrNull() ?: 8080,
                 allowedOrigins = env("ALLOWED_ORIGINS").orEmpty()
                     .split(',')

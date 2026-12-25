@@ -62,4 +62,45 @@ class GalleryScrollTest {
         onNodeWithText("Event 5").assertIsDisplayed()
         onNodeWithText("Event 13").assertDoesNotExist()
     }
+
+    /** The note is asked for apart from the events and usually comes after them. */
+    @Test
+    fun aNoteThatArrivesAfterTheEventsIsSeen() = runComposeUiTest {
+        var note by mutableStateOf<UpcomingNote?>(null)
+        setContent {
+            InnerCircleSquaredTheme {
+                LiveEventsGallery(
+                    events(newest = 10), isLoading = false, error = null, onPlayEvent = {}, onRetry = {}, upcoming = note,
+                )
+            }
+        }
+        onNodeWithText("Event 10").assertIsDisplayed()
+
+        note = NOTE
+
+        onNodeWithText(NOTE.next).assertIsDisplayed()
+        onNodeWithText(NOTE.later!!).assertIsDisplayed()
+        onNodeWithText("Event 10").assertIsDisplayed()
+    }
+
+    @Test
+    fun theEmptyGallerySaysWhenThereWillBeMore() = runComposeUiTest {
+        setContent {
+            InnerCircleSquaredTheme {
+                LiveEventsGallery(
+                    emptyList(), isLoading = false, error = null, onPlayEvent = {}, onRetry = {}, upcoming = NOTE,
+                )
+            }
+        }
+
+        onNodeWithText("No events available").assertIsDisplayed()
+        onNodeWithText(NOTE.next).assertIsDisplayed()
+    }
+
+    private companion object {
+        val NOTE = UpcomingNote(
+            next = "Next video available Sunday, December 27 at 2:30 PM",
+            later = "Then Saturday, January 2 at 5:00 PM and Sunday, January 3 at 5:00 PM",
+        )
+    }
 }

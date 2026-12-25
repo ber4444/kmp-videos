@@ -118,6 +118,10 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   which serves only the listed streams. Never put a stream host or a manifest
   URL in the app, the docs or the repo; they belong in `fly secrets`
   (`CONCERTS_MANIFEST_URL` for this list).
+- The Concerts page's note on the next videos comes from `:server` too
+  (`/v1/concerts/upcoming`), which reads the dates off the web pages in
+  `CONCERT_CALENDAR_URLS`. Neither the app nor the repo may name that website: the note
+  gives times only, in the viewer's time zone.
 - `secrets.properties` (gitignored; copy `secrets.properties.example`) holds only
   `SONIOX_TOKEN_URL` and `DISCORD_CLIENT_ID`. Both are optional: an empty token
   URL falls back to `TranscriptionSecrets.DEFAULT_SONIOX_TOKEN_URL`, and an empty
@@ -127,7 +131,7 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   IPA, a string in the JS bundle. Provider keys and stream addresses belong in
   `:server`'s environment (`fly secrets set …`): `SONIOX_API_KEY`, `STREAM_HOST`,
   `EXTRA_VIDEOS_URL`, `APOLLO_GUILD_ID`, `TEST_USER_IDS`, `DEMO_VIDEOS_URL`,
-  `CONCERTS_MANIFEST_URL`.
+  `CONCERTS_MANIFEST_URL`, `CONCERT_CALENDAR_URLS`.
 - Gradle is the only reader of the file. Android gets `BuildConfig` fields
   (`androidApp/build.gradle.kts`), wasm gets a generated `TranscriptionKeys` object,
   and iOS gets the gitignored `iosApp/Secrets.xcconfig` from
