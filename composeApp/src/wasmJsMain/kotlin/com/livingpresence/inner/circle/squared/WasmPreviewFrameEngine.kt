@@ -12,7 +12,7 @@ function initPreviewEngine() {
         video: null,
         canvas: null,
         ctx: null,
-        currentEvent: null,
+        currentKey: null,
         resolves: [],
         initDb: function() {
             var req = window.indexedDB.open("ics_previews", 1);
@@ -26,8 +26,8 @@ function initPreviewEngine() {
                 window.previewEngine.db = e.target.result;
             };
         },
-        getFrame: function(eventNumber, url, timestamp, callback) {
-            var frameId = eventNumber + "_" + Math.floor(timestamp);
+        getFrame: function(pictureKey, url, timestamp, callback) {
+            var frameId = pictureKey + "_" + Math.floor(timestamp);
             
             // Check cache
             if (window.previewEngine.db) {
@@ -39,16 +39,16 @@ function initPreviewEngine() {
                         callback(req.result.dataUrl);
                         return;
                     }
-                    window.previewEngine.extract(eventNumber, url, timestamp, frameId, callback);
+                    window.previewEngine.extract(pictureKey, url, timestamp, frameId, callback);
                 };
                 req.onerror = function() {
-                    window.previewEngine.extract(eventNumber, url, timestamp, frameId, callback);
+                    window.previewEngine.extract(pictureKey, url, timestamp, frameId, callback);
                 };
             } else {
-                window.previewEngine.extract(eventNumber, url, timestamp, frameId, callback);
+                window.previewEngine.extract(pictureKey, url, timestamp, frameId, callback);
             }
         },
-        extract: function(eventNumber, url, timestamp, frameId, callback) {
+        extract: function(pictureKey, url, timestamp, frameId, callback) {
             var engine = window.previewEngine;
             if (!engine.video) {
                 engine.video = document.createElement("video");
@@ -75,11 +75,13 @@ function initPreviewEngine() {
                 });
             }
             
-            if (engine.currentEvent !== eventNumber) {
+            if (engine.currentKey !== pictureKey) {
                 if (engine.hls) engine.hls.destroy();
-                engine.currentEvent = eventNumber;
+                engine.currentKey = pictureKey;
                 if (window.Hls && window.Hls.isSupported()) {
-                    engine.hls = new window.Hls();
+                    // In seconds. By default hls.js buffers 10 minutes of 160p past every
+                    // frame asked for, next to the video that is playing.
+                    engine.hls = new window.Hls({ maxMaxBufferLength: 1 });
                     engine.hls.loadSource(url);
                     engine.hls.attachMedia(engine.video);
                 } else {
@@ -97,11 +99,27 @@ function initPreviewEngine() {
 """)
 internal external fun initPreviewEngine()
 
+/** Ends the engine's own player, which would otherwise go on loading once the screen has closed. */
 @JsFun("""
-function requestFrame(eventNumber, url, timestamp, callback) {
+function closePreviewEngine() {
+    var engine = window.previewEngine;
+    if (!engine || !engine.hls) return;
+    engine.hls.destroy();
+    engine.hls = null;
+    engine.currentKey = null; // The next frame asked for starts a new one.
+}
+""")
+internal external fun closePreviewEngine()
+
+/**
+ * Hands [callback] the frame at [timestamp] seconds of [url], as a data URL. Frames are kept
+ * in the browser for good, so [pictureKey] has to name the recording, not only its address.
+ */
+@JsFun("""
+function requestFrame(pictureKey, url, timestamp, callback) {
     if (window.previewEngine) {
-        window.previewEngine.getFrame(eventNumber, url, timestamp, callback);
+        window.previewEngine.getFrame(pictureKey, url, timestamp, callback);
     }
 }
 """)
-internal external fun requestFrame(eventNumber: Int, url: String, timestamp: Double, callback: (String) -> Unit)
+internal external fun requestFrame(pictureKey: String, url: String, timestamp: Double, callback: (String) -> Unit)

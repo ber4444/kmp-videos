@@ -35,8 +35,8 @@ internal expect fun onEventClick(eventNumber: Int, defaultAction: () -> Unit)
 
 /**
  * Platform-specific thumbnail for a feed tile. Android renders a frame extracted
- * from the stream via a shared [PreviewFrameEngine]; wasmJs shows a poster
- * placeholder with a hover-to-play overlay.
+ * from the stream via a shared [PreviewFrameEngine]; wasmJs lays a paused video
+ * over the tile.
  *
  * @param event The entry. The frame is pulled from its playlist, or for a numbered
  *   event a cheaper rendition of the same stream, and cached by [pictureKey], not by

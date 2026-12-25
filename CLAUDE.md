@@ -382,6 +382,17 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - Changing what the app sends where (audio, tokens, identifiers) means updating
   the privacy policy in `docs/privacy/index.html`, the page Google Play and the
   App Store link to.
+- **On the web, a paused hls.js player goes on downloading**, by default until it holds 10
+  minutes: a gallery tile loaded 300 segments (22 MB) for one still, and again for every step
+  of a scroll. Give a player that only shows a frame `maxMaxBufferLength: 1`, as the tiles and
+  the scrub previews do. That doesn't stop a live stream's playlist from being loaded every few
+  seconds: call `stopLoad()` once the frame is there, or `destroy()` when nobody needs the
+  player any more. The scrub previews' frames stay in IndexedDB for good, hence `pictureKey`.
+- **HTML laid over the web canvas is placed in CSS pixels, and Compose measures in device
+  pixels.** Divide by `LocalDensity.current.density`, as the tiles' stills and the player's video
+  do. Without it things look right on a 1x screen only: the stills came out three times too big
+  on an iPhone. Check at a pixel ratio of 2 or 3. Whatever lies there also hides what Compose
+  draws under it.
 - **The web landing page links the stores and the privacy policy.** `AppLinks.kt`
   holds the App Store, Google Play and privacy policy URLs; `showsAppLinks` is
   true only on wasm, since store builds are already installed from those stores.

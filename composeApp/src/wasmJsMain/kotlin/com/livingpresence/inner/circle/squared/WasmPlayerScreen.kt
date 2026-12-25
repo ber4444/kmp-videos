@@ -20,6 +20,7 @@ import io.ktor.client.engine.js.Js
 import kotlinx.coroutines.launch
 import org.w3c.dom.HTMLVideoElement
 import kotlinx.browser.document
+import kotlin.time.Clock
 
 @JsFun("""
 function createBlobUrl(text, mimeType) {
@@ -193,6 +194,9 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableStateOf(0f) }
     var previewDataUrl by remember { mutableStateOf<String?>(null) }
+    val pictureKey = remember(url) {
+        pictureKey(url, PublishedFeed.findByStreamUrl(url)?.recordingMs, Clock.System.now().toEpochMilliseconds())
+    }
 
     // Keep the slider thumb tracking playback while not being dragged — shared with
     // Android/iOS via [playbackTrackingFraction]. Live HLS duration grows, so a
@@ -202,8 +206,9 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
             ?.let { scrubFraction = it }
     }
 
-    LaunchedEffect(Unit) {
+    DisposableEffect(Unit) {
         initPreviewEngine()
+        onDispose { closePreviewEngine() }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -348,7 +353,7 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
                     val target = (frac * duration).toDouble()
                     if (eventNumber != null) {
                         val url160p = MediaKitConfig.Default.renditionUrl(eventNumber, com.livingpresence.mediakit.RenditionTier.P160)
-                        requestFrame(eventNumber, url160p, target) { dataUrl ->
+                        requestFrame(pictureKey, url160p, target) { dataUrl ->
                             if (isScrubbing && scrubFraction == frac) {
                                 previewDataUrl = dataUrl
                             }
