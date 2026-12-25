@@ -391,6 +391,14 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   redraw them. Android loads no Compose resources, so its badge painters are
   blank stand-ins for the host tests. If one of those URLs changes, change it in
   the README too.
+- **On the web, a hidden tab keeps its quality, and hls.js numbers the tiers its own way.** It
+  drops the audio-only tier next to video ones and sorts the rest from lowest to highest, so
+  an index into the app's ladder picks the wrong tier or none: that stopped every video whose
+  tab was hidden (#245). Find a level with `hlsLevelOfHeight`. Don't shrink the buffer of a
+  hidden tab to save data either. Chrome runs the timers of one it takes for silent about once
+  a minute, and a 15 s buffer ran dry in between. Test with a tab that is really hidden, for
+  minutes: Playwright keeps every page visible, so drive Chrome over DevTools and open a second
+  tab with `Target.activateTarget`.
 - Gradle comments in this repo explain *why* a setting exists, usually with the
   failure it prevents. Read them before changing a setting, and write new ones
   the same way.
