@@ -263,6 +263,22 @@ class CarMediaLibraryTest {
         assertEquals(listOf("Night One"), children.value.orEmpty().map { it.mediaMetadata.title.toString() })
     }
 
+    /** A car may start the app with no gallery, and the concerts it loads may outdate a download. */
+    @Test
+    fun theConcertsTheCarLoadsItselfSayWhichDownloadsAreOutOfDate() = runTest {
+        val concerts = CarCatalog(
+            concertsClient(manifestBody = "$CONCERT_STREAM_URL | Night One"),
+            concertsManifestUrl = { CONCERTS_MANIFEST_URL },
+            publishedFeed = MutableStateFlow(emptyList()),
+        )
+
+        val listed = concerts.events()
+
+        assertEquals(listOf("Night One"), listed.map { it.title })
+        assertEquals(listed, PublishedFeed.lastLoaded.value)
+        assertEquals(emptyList(), PublishedFeed.events.value, "the gallery has listed nothing")
+    }
+
     @Test
     fun anEmptyConcertsManifestAlsoAsksForTheConnection() {
         val noConcerts = CarCatalog(

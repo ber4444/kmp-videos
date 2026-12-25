@@ -15,10 +15,13 @@ import kotlinx.serialization.json.Json
  * app is updated or reinstalled, which would orphan every saved download.
  *
  * @property eventNumber Feed ID the download is keyed by, as everywhere else.
- * @property streamUrl The URL that was downloaded. The offline fallback plays
- *   it, and the player matches it to find this file.
+ * @property streamUrl The URL that was downloaded, tagged with its recording
+ *   ([RecordingTag]) unless it is from before there were tags. The offline
+ *   fallback plays it, and the player matches it to find this file.
  * @property relativePath Package location relative to `NSHomeDirectory()`.
  * @property title The feed title when enqueued, for the offline gallery.
+ * @property measuredMs How long the downloaded media is, for one whose URL has
+ *   no tag to say which recording it holds. 0 until measured.
  */
 @Serializable
 internal data class SavedDownload(
@@ -26,6 +29,7 @@ internal data class SavedDownload(
     @SerialName("stream_url") val streamUrl: String,
     @SerialName("relative_path") val relativePath: String,
     @SerialName("title") val title: String = "",
+    @SerialName("measured_ms") val measuredMs: Long = 0L,
 )
 
 internal object SavedDownloads {
@@ -39,24 +43,18 @@ internal object SavedDownloads {
         text?.let { runCatching { json.decodeFromString<List<SavedDownload>>(it) }.getOrNull() }.orEmpty()
 
     /**
-     * The saved download that holds the stream [url] plays, if any.
+     * Whether [a] and [b] are the same address: for numbered events, the same
+     * host and stream number, whatever rendition either names, because the
+     * gallery hands over a master URL and what was downloaded is one rendition
+     * of it (`event15_360p`). Any other URL only matches itself.
      *
-     * The gallery hands the player a numbered event's master URL, but what was
-     * downloaded is one rendition of it (`event15_360p`), so the two are matched
-     * on host and stream number, not by string. Any other URL matches only itself.
-     */
-    fun matching(url: String, downloads: Collection<SavedDownload>): SavedDownload? =
-        downloads.firstOrNull { sameStream(it.streamUrl, url) }
-
-    /**
-     * Whether [a] and [b] play the same stream: for numbered events, the same
-     * host and stream number, whatever rendition either names; any other URL
-     * only matches itself. Android's player finds its downloads by this too.
+     * The same address may hold another recording by now. [holds] tells.
      */
     fun sameStream(a: String, b: String): Boolean = streamKey(a) == streamKey(b)
 
-    private fun streamKey(url: String): String {
-        val number = MediaKitConfig.eventNumberIn(url) ?: return url
+    /** What [sameStream] compares. */
+    fun streamKey(url: String): String {
+        val number = MediaKitConfig.eventNumberIn(url) ?: return RecordingTag.strip(url)
         return url.substringBefore(EVENT_PATH) + EVENT_PATH + number
     }
 

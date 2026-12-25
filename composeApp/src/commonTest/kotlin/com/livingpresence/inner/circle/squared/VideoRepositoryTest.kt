@@ -272,6 +272,44 @@ class VideoRepositoryTest {
         assertEquals(2, fetches)
     }
 
+    /**
+     * A refresh with no connection lists the concerts again from the manifest it has, but
+     * can't ask how long they are. A downloaded one is recognised by its length.
+     */
+    @Test
+    fun aRefreshWithNoConnectionKeepsTheLengthsOfTheConcerts() = runTest {
+        var online = true
+        val client = backend(HOST, EXTRAS_MANIFEST) { if (!online) throw RuntimeException("offline") }
+        val repo = VideoRepository(client, policy(client))
+        repo.feedSource = FeedSource.CONCERTS
+        val loaded = repo.loadEvents()
+        assertEquals(10_000, loaded.single().durationMs)
+
+        online = false
+
+        assertEquals(loaded, repo.loadEvents(forceRefresh = true))
+    }
+
+    /** The Concerts page starts loads by itself, and cancels one when another begins or the page closes. */
+    @Test
+    fun aCancelledRefreshForgetsNoLengths() = runTest {
+        val recording = backend(HOST, EXTRAS_MANIFEST)
+        val asked = CompletableDeferred<Unit>()
+        var answer: suspend MockRequestHandleScope.(String) -> HttpResponseData = { text(recording.get(it).bodyAsText()) }
+        val repo = VideoRepository(HttpClient(MockEngine { answer(it.url.toString()) }))
+        repo.feedSource = FeedSource.CONCERTS
+        val loaded = repo.loadEvents()
+        assertEquals(10_000, loaded.single().durationMs)
+
+        answer = { asked.complete(Unit); awaitCancellation() }
+        val refresh = launch { repo.loadEvents(forceRefresh = true) }
+        asked.await()
+        refresh.cancelAndJoin()
+        answer = { error("offline") }
+
+        assertEquals(loaded, repo.loadEvents(forceRefresh = true))
+    }
+
     /** "No events available" is for a list that was read and is empty, as between concerts. */
     @Test
     fun aConcertListThatCannotBeReadFailsRatherThanLookingEmpty() = runTest {

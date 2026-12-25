@@ -24,6 +24,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.ExtraVideoCatalog
 import com.livingpresence.mediakit.RenditionTier
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +47,10 @@ import java.io.File
  * at 284×160. The disk tier means a decoded poster survives process death and
  * is not re-decoded on relaunch (plan.md FU-2).
  *
- * Scrub-preview frames use a separate in-memory LRU keyed by event number +
+ * Posters are keyed by the recording they show ([pictureKey]), not by event number: the
+ * next concert may get the number, and the address, of an older one.
+ *
+ * Scrub-preview frames use a separate in-memory LRU keyed by the same name +
  * position (rounded to the nearest keyframe — [KEYFRAME_GRANULARITY_MS] — so
  * repeated scrubs over the same ~2 s span are free, per plan.md Scrutiny #1).
  * The disk tier is intentionally poster-only (scrub frames are ephemeral).
@@ -61,17 +65,19 @@ import java.io.File
 internal class PreviewFrameEngine(
     private val context: Context,
 ) {
-    private val bitmapCache: LruCache<Int, Bitmap> = object : LruCache<Int, Bitmap>(CACHE_BYTES) {
-        override fun sizeOf(key: Int, value: Bitmap): Int = value.byteCount
+    private val bitmapCache: LruCache<String, Bitmap> = object : LruCache<String, Bitmap>(CACHE_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    /** Scrub-preview frames: keyed by event number + keyframe bucket (plan.md FU-1). */
-    private val scrubCache: LruCache<Long, Bitmap> = object : LruCache<Long, Bitmap>(CACHE_BYTES) {
-        override fun sizeOf(key: Long, value: Bitmap): Int = value.byteCount
+    /** A scrub-preview frame's place: a recording's [pictureKey] + keyframe bucket (plan.md FU-1). */
+    private data class ScrubKey(val pictureKey: String, val bucketMs: Long)
+
+    private val scrubCache: LruCache<ScrubKey, Bitmap> = object : LruCache<ScrubKey, Bitmap>(CACHE_BYTES) {
+        override fun sizeOf(key: ScrubKey, value: Bitmap): Int = value.byteCount
     }
 
     /**
-     * The two-tier disk store. File-based, keyed by event number; bounded by
+     * The two-tier disk store. File-based, keyed by [pictureKey]; bounded by
      * [DISK_CACHE_BYTES] with oldest-last-modified LRU eviction. Guarded by
      * [diskMutex] so concurrent reads/writes/evictions stay consistent.
      */
@@ -80,11 +86,11 @@ internal class PreviewFrameEngine(
         maxBytes = DISK_CACHE_BYTES,
     )
 
-    /** Cached frame for an event, or null while loading / on failure. */
-    fun cachedBitmap(eventNumber: Int): Bitmap? = bitmapCache.get(eventNumber)
+    /** Cached poster frame, or null while loading / on failure. */
+    fun cachedBitmap(pictureKey: String): Bitmap? = bitmapCache.get(pictureKey)
 
     /**
-     * Extract a poster frame for the feed entry [eventNumber]: load the smallest
+     * Extract a poster frame for a feed entry: load the smallest
      * available rendition of [streamUrl], seek ~10% in (CLOSEST_SYNC), grab a
      * frame. Returns null on any failure (the tile then shows a placeholder, per
      * "no placeholder for a failed 404" → but a *late* thumbnail failure is a
@@ -95,24 +101,26 @@ internal class PreviewFrameEngine(
      * its own playlist is the only candidate.
      *
      * Lookup order is memory LRU → disk → network decode; on a decode the frame
-     * is written back to both tiers. [eventNumber] is the cache key throughout,
-     * which is why extras get synthetic numbers rather than sharing one.
+     * is written back to both tiers. [pictureKey] is the cache key throughout.
+     * Without [mayCapture] only the caches are asked.
      */
     suspend fun requestFrame(
-        eventNumber: Int,
+        pictureKey: String,
         streamUrl: String,
         width: Int,
         height: Int,
+        mayCapture: Boolean = true,
     ): Bitmap? {
         // Tier 1: memory.
-        bitmapCache.get(eventNumber)?.let { return it }
+        bitmapCache.get(pictureKey)?.let { return it }
 
         // Tier 2: disk. A disk hit is promoted into memory so the next read is free.
-        val fromDisk = diskCache.read(eventNumber, width, height)
+        val fromDisk = diskCache.read(pictureKey, width, height)
         if (fromDisk != null) {
-            bitmapCache.put(eventNumber, fromDisk)
+            bitmapCache.put(pictureKey, fromDisk)
             return fromDisk
         }
+        if (!mayCapture) return null
 
         // Tier 3: network decode.
         for (url in frameCandidates(streamUrl)) {
@@ -123,8 +131,8 @@ internal class PreviewFrameEngine(
                 positionMs = null,
             )
             if (frame != null) {
-                bitmapCache.put(eventNumber, frame)
-                diskCache.write(eventNumber, frame)
+                bitmapCache.put(pictureKey, frame)
+                diskCache.write(pictureKey, frame)
                 return frame
             }
         }
@@ -145,9 +153,9 @@ internal class PreviewFrameEngine(
             .mapNotNull { tier -> siblingRenditionUrl(streamUrl, tier) }
             .ifEmpty { listOf(streamUrl) }
 
-    /** Cached scrub-preview frame for [eventNumber] at [positionMs], or null. */
-    fun cachedScrubBitmap(eventNumber: Int, positionMs: Long): Bitmap? =
-        scrubCache.get(scrubCacheKey(eventNumber, positionMs))
+    /** Cached scrub-preview frame of the recording [pictureKey] at [positionMs], or null. */
+    fun cachedScrubBitmap(pictureKey: String, positionMs: Long): Bitmap? =
+        scrubCache.get(scrubCacheKey(pictureKey, positionMs))
 
     /**
      * Extract a scrub-preview frame at [positionMs] on the `_160p` sibling of
@@ -156,16 +164,16 @@ internal class PreviewFrameEngine(
      * is bucketed to match, so repeated scrubs over the same span reuse one frame
      * (plan.md Scrutiny #1 + FU-1). Cost per unique stop ≈ 65 KB.
      *
-     * [eventNumber] keys the cache; [streamUrl] says where the frames come from.
+     * [pictureKey] keys the cache; [streamUrl] says where the frames come from.
      */
     suspend fun requestScrubFrame(
-        eventNumber: Int,
+        pictureKey: String,
         streamUrl: String,
         positionMs: Long,
         width: Int,
         height: Int,
     ): Bitmap? {
-        val cacheKey = scrubCacheKey(eventNumber, positionMs)
+        val cacheKey = scrubCacheKey(pictureKey, positionMs)
         scrubCache.get(cacheKey)?.let { return it }
 
         // Only `_160p` here, unlike the poster path's fallback chain: a scrub is
@@ -192,11 +200,8 @@ internal class PreviewFrameEngine(
         return (positionMs / granularity) * granularity
     }
 
-    /** Packs event number + bucketed position into one cache key. */
-    private fun scrubCacheKey(eventNumber: Int, positionMs: Long): Long {
-        val bucket = bucketPosition(positionMs)
-        return (eventNumber.toLong() shl EVENT_SHIFT) or (bucket and POSITION_MASK)
-    }
+    private fun scrubCacheKey(pictureKey: String, positionMs: Long) =
+        ScrubKey(pictureKey, bucketPosition(positionMs))
 
     /**
      * A prepared extraction player kept alive across scrub requests.
@@ -483,18 +488,16 @@ internal class PreviewFrameEngine(
 
         /** Scrub-preview keyframe granularity: positions bucket to ~2 s (this server's GOP). */
         internal const val KEYFRAME_GRANULARITY_MS = 2_000L
-        private const val EVENT_SHIFT = 40
-        private const val POSITION_MASK = (1L shl EVENT_SHIFT) - 1L
     }
 }
 
 /**
  * The disk tier of [PreviewFrameEngine]'s frame cache: a bounded, file-based
- * store keyed by event number, surviving process death so frames aren't
+ * store keyed by [pictureKey], surviving process death so frames aren't
  * re-decoded on relaunch (plan.md FU-2).
  *
  * - Format: JPEG quality 85 (thumbnails are ARGB_8888 284×160 — small, JPEG is
- *   fine and ~6× smaller than PNG). Files are named `frame_{eventNumber}.jpg`.
+ *   fine and ~6× smaller than PNG). Files are named `frame_{pictureKey}.jpg`.
  * - Eviction: oldest by `lastModified` when the store exceeds [maxBytes]. A
  *   read touches `lastModified`, so reads count as LRU access.
  * - Thread-safety: every read/write/eviction runs under [diskMutex] on
@@ -511,18 +514,18 @@ private class DiskFrameCache(
     private val diskMutex = Mutex()
 
     /**
-     * Decodes the cached JPEG for [eventNumber], or null on miss/decode error.
+     * Decodes the cached JPEG for [pictureKey], or null on miss/decode error.
      *
      * Downsampled to [reqWidth]×[reqHeight] rather than decoded at full size.
      * Today's files are written at the requested size already, so `inSampleSize`
-     * normally lands on 1 — but the cache is keyed on the event number alone, so
+     * normally lands on 1 — but the cache is keyed on the recording alone, so
      * a file written for a larger request (or by an older build, or after the
      * capture size changes) would otherwise be decoded at whatever resolution it
      * happens to hold. The bounds pass costs no pixel memory.
      */
-    suspend fun read(eventNumber: Int, reqWidth: Int, reqHeight: Int): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun read(pictureKey: String, reqWidth: Int, reqHeight: Int): Bitmap? = withContext(Dispatchers.IO) {
         diskMutex.withLock {
-            val file = fileFor(eventNumber)
+            val file = fileFor(pictureKey)
             if (!file.exists()) return@withLock null
             runCatching {
                 val path = file.absolutePath
@@ -554,9 +557,9 @@ private class DiskFrameCache(
     }
 
     /** Compresses [bitmap] to JPEG and writes it, then prunes to [maxBytes]. */
-    suspend fun write(eventNumber: Int, bitmap: Bitmap) = withContext(Dispatchers.IO) {
+    suspend fun write(pictureKey: String, bitmap: Bitmap) = withContext(Dispatchers.IO) {
         diskMutex.withLock {
-            val file = fileFor(eventNumber)
+            val file = fileFor(pictureKey)
             runCatching {
                 file.outputStream().use { out ->
                     bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
@@ -575,7 +578,7 @@ private class DiskFrameCache(
         Thread { dir.listFiles()?.forEach { it.delete() } }.start()
     }
 
-    private fun fileFor(eventNumber: Int): File = File(dir, "frame_$eventNumber.jpg")
+    private fun fileFor(pictureKey: String): File = File(dir, "frame_$pictureKey.jpg")
 
     /** Drops oldest files (by lastModified) until total size ≤ [maxBytes]. */
     private fun prune() {
@@ -611,24 +614,26 @@ internal fun rememberPreviewFrameEngine(): PreviewFrameEngine {
 
 /**
  * Composable that loads and displays a poster frame for the feed entry
- * [eventNumber] using the shared [PreviewFrameEngine], with an in-memory LRU
+ * [event] using the shared [PreviewFrameEngine], with an in-memory LRU
  * cache. The Android actual of [LiveEventThumbnail].
  */
 @Composable
 internal actual fun LiveEventThumbnail(
-    eventNumber: Int,
-    streamUrl: String,
+    event: EventInfo,
+    mayCapture: Boolean,
     contentDescription: String?,
     modifier: Modifier,
 ) {
     val context = LocalContext.current
     val engine = LocalPreviewFrameEngine.current ?: remember { PreviewFrameEngine(context) }
-    var bitmap by remember(eventNumber) { mutableStateOf<Bitmap?>(engine.cachedBitmap(eventNumber)) }
+    // The grid reuses this tile for whatever the list shows under the same number next.
+    val pictureKey = remember(event) { event.pictureKey(System.currentTimeMillis()) }
+    var bitmap by remember(pictureKey) { mutableStateOf<Bitmap?>(engine.cachedBitmap(pictureKey)) }
 
-    LaunchedEffect(eventNumber, streamUrl) {
+    LaunchedEffect(pictureKey, event.streamUrl, mayCapture) {
         if (bitmap == null) {
             // Tile render size — small, since _160p is 284×160 already.
-            bitmap = engine.requestFrame(eventNumber, streamUrl, width = 284, height = 160)
+            bitmap = engine.requestFrame(pictureKey, event.streamUrl, width = 284, height = 160, mayCapture = mayCapture)
         }
     }
 
@@ -642,7 +647,7 @@ internal actual fun LiveEventThumbnail(
             filterQuality = FilterQuality.Low,
         )
     } else {
-        ThumbnailPlaceholder(eventNumber = eventNumber, modifier = modifier)
+        ThumbnailPlaceholder(eventNumber = event.eventNumber, modifier = modifier)
     }
 }
 

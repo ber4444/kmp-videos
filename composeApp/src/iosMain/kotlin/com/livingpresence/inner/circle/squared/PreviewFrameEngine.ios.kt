@@ -63,21 +63,22 @@ internal class PreviewFrameEngine {
      * `MediaKitConfig.Default.eventUrl(eventNumber)`, and the scrub preview took
      * that default: for a concert or a review account, which are issued no host,
      * it was a bare `/live/eventN/playlist.m3u8?DVR` path and no frame ever
-     * appeared. [eventNumber] only keys the disk cache.
+     * appeared. [pictureKey] names the frame in the disk cache, which never expires:
+     * see the function of that name.
      *
      * [patience] says how long a capture may take; see [FramePatience]. Without
      * [mayDownload], only a frame saved earlier is returned. [onTimeout] is called if the
      * frame didn't come in time, as opposed to a stream that can't be played.
      */
     suspend fun getFrame(
-        eventNumber: Int,
+        pictureKey: String,
         timeMs: Long,
         streamUrl: String,
         patience: FramePatience = FramePatience.SCRUB_PREVIEW,
         mayDownload: Boolean = true,
         onTimeout: () -> Unit = {},
     ): ImageBitmap? = withContext(Dispatchers.IO) {
-        val fileUrl = cacheDir.URLByAppendingPathComponent("${eventNumber}_${timeMs}.jpg")!!
+        val fileUrl = cacheDir.URLByAppendingPathComponent("${pictureKey}_$timeMs.jpg")!!
 
         if (NSFileManager.defaultManager.fileExistsAtPath(fileUrl.path!!)) {
             NSData.dataWithContentsOfURL(fileUrl)?.toImageBitmap()?.let { return@withContext it }

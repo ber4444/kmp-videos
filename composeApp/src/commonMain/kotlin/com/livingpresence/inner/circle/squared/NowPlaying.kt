@@ -1,5 +1,6 @@
 package com.livingpresence.inner.circle.squared
 
+import com.livingpresence.mediakit.EventInfo
 import kotlin.math.abs
 
 /** The app's name as the system's players show it: the artist line, and the car's browse root. */
@@ -11,8 +12,16 @@ internal fun titleFor(url: String): String {
     return if (eventNumber != null) "Event $eventNumber" else APP_DISPLAY_NAME
 }
 
-/** What the iOS playback engine was asked to play. [eventNumber] is the feed entry's, if it is one. */
-internal data class EngineItem(val url: String, val title: String, val eventNumber: Int?)
+/**
+ * What the iOS playback engine was asked to play. [eventNumber] is the feed entry's, if it
+ * is one, and [recordingMs] says which recording that is ([EventInfo.recordingMs]).
+ */
+internal data class EngineItem(
+    val url: String,
+    val title: String,
+    val eventNumber: Int?,
+    val recordingMs: Long? = null,
+)
 
 /**
  * What the iOS playback engine is doing, for whatever shows it outside the player screen:

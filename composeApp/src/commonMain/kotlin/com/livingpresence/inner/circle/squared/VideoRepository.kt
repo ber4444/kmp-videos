@@ -49,6 +49,7 @@ internal open class VideoRepository(
     private var events: Pair<String, EventCatalog>? = null
     private var extras: Extras? = null
     private val catalogLock = Mutex()
+    private val knownRecordings = KnownRecordings()
 
     /** A manifest's catalogue, with the store it keeps the list in: see [loadExtras]. */
     private class Extras(val manifestUrl: String, val catalog: ExtraVideoCatalog, val store: ManifestStore)
@@ -79,7 +80,9 @@ internal open class VideoRepository(
 
         val probed = async { eventCatalog(policy.streamHost)?.loadEvents(forceRefresh).orEmpty() }
         val extraVideos = async { loadExtras(policy.manifestUrl, forceRefresh) }
-        val loadedExtras = extraVideos.await()
+        // After the await, which a cancelled load doesn't get past: loadExtras answers it
+        // with an empty list, and that would make every known length forgotten.
+        val loadedExtras = extraVideos.await()?.let(knownRecordings::fillIn)
         if (source == FeedSource.CONCERTS) {
             loadedExtras?.asConcerts() ?: throw ConcertsUnavailableException()
         } else {
@@ -199,9 +202,10 @@ internal class FeedRefusedException :
 /**
  * Renumbers a concert manifest's entries into the concert range.
  *
- * [ExtraVideoCatalog] numbers every manifest from the members' extras base, and
- * downloads and thumbnails are keyed by event number, so the public list has to move
- * into a range of its own.
+ * [ExtraVideoCatalog] numbers every manifest from the members' extras base, and a
+ * download's number says whose it is ([visibleIn]), so the public list has to move into
+ * a range of its own. The number is the entry's place in the list as it was served, and
+ * the next concert may get the same one: see [downloadOf].
  */
 internal fun List<EventInfo>.asConcerts(): List<EventInfo> = map { event ->
     event.copy(

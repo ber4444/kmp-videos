@@ -9,6 +9,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.LadderResolver
 import com.livingpresence.mediakit.MediaKitConfig
 import com.livingpresence.mediakit.RenditionTier
@@ -28,9 +29,9 @@ import kotlinx.coroutines.withContext
 internal class LadderMediaSourceBuilder(
     private val context: Context,
     private val config: MediaKitConfig = MediaKitConfig.Default,
-    /** The download index, keyed by feed ID. Tests hand in their own. */
-    private val downloads: () -> Map<Int, DownloadCenter.EventDownloadState> = {
-        DownloadCenter.get(context).snapshot()
+    /** The download index. Tests hand in their own. */
+    private val downloads: () -> Collection<EventDownloadState> = {
+        DownloadCenter.get(context).snapshot().values.map { it.toCommon() }
     },
 ) {
     /**
@@ -55,14 +56,23 @@ internal class LadderMediaSourceBuilder(
     /**
      * Resolve the ladder and return a [MediaItem] URI suitable for a
      * service-owned player (a controller can only set a MediaItem, not a
-     * MediaSource). The URI is either the synthesized `data:` URI or the plain
-     * event URL as a fallback.
+     * MediaSource). The URI is either the synthesized `data:` URI or, as a
+     * fallback, what [resolvePlain] makes of the event's URL.
+     *
+     * @param entry the feed entry [fallbackUrl] belongs to, which says which recording
+     *   is wanted. Null for a download picked in the offline gallery, which plays from
+     *   disk at once: by now its address may stream another concert.
      */
     suspend fun resolveForEvent(
         eventNumber: Int,
         resolver: LadderResolver,
         fallbackUrl: String? = null,
+        entry: EventInfo? = fallbackUrl?.let(PublishedFeed::findByStreamUrl),
     ): ItemResult = withContext(Dispatchers.IO) {
+        val requestedUrl = fallbackUrl ?: config.eventUrl(eventNumber)
+        if (entry == null) {
+            downloadToPlay(requestedUrl, entry)?.let { return@withContext ItemResult(it, renditions = null) }
+        }
         val ladder = runCatching { resolver.resolve(eventNumber) }.getOrNull()
         if (ladder != null && ladder.renditions.size > 1) {
             ItemResult(
@@ -73,18 +83,30 @@ internal class LadderMediaSourceBuilder(
             // Offline the probe fails, and the URL that was asked for is the
             // stream's master, which isn't in the cache: only the rendition
             // that was downloaded is. Play that one, from the cache.
-            val requestedUrl = fallbackUrl ?: config.eventUrl(eventNumber)
-            val downloaded = runCatching {
-                downloadedRenditionFor(eventNumber, requestedUrl, downloads())
-            }.getOrNull()
-            val fallbackUri = downloaded ?: requestedUrl
-
-            ItemResult(
-                mediaItemUri = fallbackUri,
-                renditions = null,
-            )
+            plainItem(requestedUrl, entry)
         }
     }
+
+    /** What to play for [url], a stream with no ladder: its download, or else the stream. */
+    suspend fun resolvePlain(
+        url: String,
+        entry: EventInfo? = PublishedFeed.findByStreamUrl(url),
+    ): ItemResult = withContext(Dispatchers.IO) { plainItem(url, entry) }
+
+    private fun plainItem(url: String, entry: EventInfo?): ItemResult {
+        val uri = downloadToPlay(url, entry)
+            // The player reads the cache first, by URL, and a download from before URLs
+            // were tagged may sit there under this one with an older recording. Any
+            // fragment makes it another key, and never leaves the device.
+            ?: if (entry != null && savedDownloads().any { it.streamUrl == url }) "$url#stream" else url
+        return ItemResult(mediaItemUri = uri, renditions = null)
+    }
+
+    private fun downloadToPlay(url: String, entry: EventInfo?): String? =
+        savedDownloads().downloadToPlay(url, isListed = entry != null, lengthMs = entry?.recordingMs)?.streamUrl
+
+    private fun savedDownloads(): Collection<EventDownloadState> =
+        runCatching { downloads() }.getOrDefault(emptyList())
 
     private fun buildDataUri(playlistText: String): String {
         val base64 = android.util.Base64.encodeToString(
@@ -133,35 +155,6 @@ internal class LadderMediaSourceBuilder(
         /** Non-null only when a multi-rendition ladder was synthesized. */
         val renditions: List<com.livingpresence.mediakit.ProbedRendition>?,
     )
-}
-
-/**
- * The rendition URL a completed download stored for the stream [url] plays, or
- * null when nothing that plays it has been downloaded.
- *
- * Downloads are keyed by feed ID, which is the stream's own number only for a
- * member event. A public concert, or a manifest extra that lists a numbered
- * stream, is downloaded under an ID of its own (from
- * [FeedConfig.CONCERT_EVENT_NUMBER_BASE] for concerts), so looking the stream
- * number up in the index misses it. The stored URL is what was downloaded and
- * is the cache key, so it is matched to [url] by host and stream number, the
- * way iOS finds its downloads ([SavedDownloads.sameStream]), and played as it
- * was stored, at whatever quality was picked. When more than one download holds
- * the stream, the one keyed by [eventNumber] itself comes first.
- */
-internal fun downloadedRenditionFor(
-    eventNumber: Int,
-    url: String,
-    downloads: Map<Int, DownloadCenter.EventDownloadState>,
-): String? {
-    val holders = downloads.values.filter {
-        it.state == DownloadCenter.DownloadState.COMPLETED &&
-            it.streamUrl.isNotEmpty() &&
-            SavedDownloads.sameStream(it.streamUrl, url)
-    }
-    val holder = holders.firstOrNull { it.eventNumber == eventNumber }
-        ?: holders.minByOrNull { it.eventNumber }
-    return holder?.streamUrl
 }
 
 /** A user-facing label for a rendition tier (used in the quality menu). */

@@ -9,9 +9,9 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
  * plugin runs or outside Gradle altogether:
  * - JDK 21: `gradle/gradle-daemon-jvm.properties` (regenerate with
  *   `./gradlew updateDaemonJvm --jvm-version=21`), every `setup-java` step in
- *   `.github/workflows/`, both `codemagic.yaml` workflows, the `server/Dockerfile`
- *   base images, and this build's own `jvmToolchain` in
- *   `build-logic/convention/build.gradle.kts`.
+ *   `.github/workflows/`, the `ios` job's `JAVA_HOME_21_arm64` there, both
+ *   `codemagic.yaml` workflows, the `server/Dockerfile` base images, and this
+ *   build's own `jvmToolchain` in `build-logic/convention/build.gradle.kts`.
  * - iOS deploys to 16.0, set in `iosApp/project.yml`.
  */
 internal object ApolloBuild {

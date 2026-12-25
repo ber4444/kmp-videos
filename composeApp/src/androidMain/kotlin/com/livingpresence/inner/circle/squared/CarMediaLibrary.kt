@@ -267,18 +267,21 @@ internal class CarItemResolver(
     private val httpClient: HttpClient,
 ) {
     suspend fun resolve(event: EventInfo): MediaItem = playbackMediaItem(
-        uri = resolveLadder(event.streamUrl).carPlaybackUri(),
+        uri = resolveLadder(event.streamUrl, event).carPlaybackUri(),
         title = event.title,
         mediaId = CarMediaIds.forEvent(event.eventNumber),
     )
 
-    /** The ladder for a feed entry's [url], or [url] itself when it isn't a numbered event's. */
-    suspend fun resolveLadder(url: String): LadderMediaSourceBuilder.ItemResult {
-        val eventNumber = parseEventNumber(url)
-            ?: return LadderMediaSourceBuilder.ItemResult(url, renditions = null)
+    /** The ladder for a [url] the player screen was opened with. */
+    suspend fun resolveLadder(url: String): LadderMediaSourceBuilder.ItemResult =
+        resolveLadder(url, PublishedFeed.findByStreamUrl(url))
+
+    /** The ladder for the feed [entry] at [url], or [url] itself when it isn't a numbered event's. */
+    private suspend fun resolveLadder(url: String, entry: EventInfo?): LadderMediaSourceBuilder.ItemResult {
         val config = MediaKitConfig.forStreamUrl(url) ?: MediaKitConfig.Default
-        return LadderMediaSourceBuilder(context, config)
-            .resolveForEvent(eventNumber, LadderResolver(httpClient, config), fallbackUrl = url)
+        val builder = LadderMediaSourceBuilder(context, config)
+        val eventNumber = parseEventNumber(url) ?: return builder.resolvePlain(url, entry)
+        return builder.resolveForEvent(eventNumber, LadderResolver(httpClient, config), fallbackUrl = url, entry = entry)
     }
 }
 
