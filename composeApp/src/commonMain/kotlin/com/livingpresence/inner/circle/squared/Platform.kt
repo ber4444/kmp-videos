@@ -88,7 +88,8 @@ internal fun parseEventNumber(url: String): Int? = MediaKitConfig.eventNumberIn(
  * ExoPlayer for `/live/event13_160p/playlist.m3u8?DVR`, a path with no scheme or
  * host, and the scrub bubble only ever showed the time. iOS read it fresh at each
  * scrub, which served members and left concerts and review accounts with the
- * same bare path and no frame.
+ * same bare path and no frame. So did the web, where that path is one on the web
+ * host, which answered 404.
  */
 internal fun siblingRenditionUrl(streamUrl: String, tier: RenditionTier): String? {
     val eventNumber = MediaKitConfig.eventNumberIn(streamUrl) ?: return null

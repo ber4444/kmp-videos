@@ -402,6 +402,3 @@ internal actual val showsAppLinks: Boolean = false
 
 /** A scrub preview frame and the position, in ms, it was captured at. */
 private class ScrubPreviewFrame(val positionMs: Long, val bitmap: ImageBitmap)
-
-/** The position the scrub preview captures for [targetMs]: rounded down to 2 s, so nearby drags share a frame. */
-private fun scrubPreviewPosition(targetMs: Long): Long = (targetMs / 2000L) * 2000L

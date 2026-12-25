@@ -398,6 +398,18 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   the scrub previews do. That doesn't stop a live stream's playlist from being loaded every few
   seconds: call `stopLoad()` once the frame is there, or `destroy()` when nobody needs the
   player any more. The scrub previews' frames stay in IndexedDB for good, hence `pictureKey`.
+- **On the web, a scrub preview is downloaded only where the link has room beside the video**:
+  600 kbps over the tier hls.js loads (`ScrubPreviewGate`). The rule iOS has, "not on the
+  lowest tier", let them through at 1200 kbps, where 720p leaves nearly nothing: three drags
+  stopped the video for 1.6 s, cost it 720p and brought no picture. So on a slow link the web
+  shows only frames it has saved. Each drag gets a preview player of its own, gone when the
+  slider is let go. Test with a 200 kB playlist, as a concert of hours has: it costs more than
+  the frame.
+- **In Safari, seek a paused hls.js player into a segment, not to its edge.** The data may start
+  some 20 ms after the segment's time in the playlist. Chrome ends a seek to that time all the
+  same, Safari now and then never does, and hls.js only helps a video that is playing. The scrub
+  previews step in by themselves (`WasmPreviewFrameEngine.kt`). It took rests of 3 s on the
+  slider to see it, once in about eight, so test in the iPhone Simulator's Safari too.
 - **HTML laid over the web canvas is placed in CSS pixels, and Compose measures in device
   pixels.** Divide by `LocalDensity.current.density`, as the tiles' stills and the player's video
   do. Without it things look right on a 1x screen only: the stills came out three times too big
