@@ -13,10 +13,11 @@ Read about it: [Live, translated captions on mobile video](https://medium.com/pr
 
 - **Public concerts or Discord sign-in.** *Concerts* plays public videos with no account. *Connect to
   Discord* opens the Apollo member feed after `:server` confirms membership (OAuth2 with PKCE).
-- **Adaptive streaming.** Client-side ABR synthesized from four unadvertised sibling renditions, with
-  the quality capped to the size of the surface.
+- **Adaptive streaming.** Client-side ABR synthesized from four sibling renditions, of which the
+  server advertises only one, with the quality capped to the size of the surface.
 - **Live and recorded playback.** Live or VOD is inferred from the playlist. Live events get a LIVE
-  badge and jump-to-live, and the seek bar follows the growing Wowza nDVR window.
+  badge. On Android and the web the seek bar follows the growing Wowza nDVR window. On Android and
+  iOS a viewer more than 15 s behind is told how far, with a button back to live.
 - **Live, translated captions** in English or any of 22 languages, translated in-band by Soniox from
   the same English audio. While captions are on, the *media's* audio goes to Soniox; the app has no
   microphone permission. The chosen language carries over to later videos and launches, and an
@@ -25,13 +26,14 @@ Read about it: [Live, translated captions on mobile video](https://medium.com/pr
   [ADR 0001](docs/adr/0001-cloud-streaming-asr-for-live-captions.md).
 - **Gestures.** On Android, double-tap a side to skip and hold for 2× speed. On Android and iOS,
   pinch to zoom up to 4× and pan.
-- **Thumbnails and scrub previews** from an ExoPlayer frame engine on Android and
-  `AVAssetImageGenerator` on iOS, not one player per tile.
-- **Offline downloads** of recorded events (WorkManager on Android, `AVAssetDownloadURLSession` on
-  iOS), in a cache shared with playback.
-- **Presentation.** Light and dark themes, fit, fill and zoom for horizontal and vertical (9:16)
-  video, rotate-to-fullscreen, a stats overlay and a quality menu.
-- **Background audio and picture-in-picture.** Background playback drops to the audio-only tier.
+- **Thumbnails and scrub previews** from an ExoPlayer frame engine on Android and AVPlayer on iOS,
+  not one player per tile.
+- **Offline downloads** of recorded events: WorkManager on Android, into a cache that playback also
+  reads, and `AVAssetDownloadURLSession` on iOS.
+- **Presentation.** Light and dark themes. Horizontal and vertical (9:16) video is fitted to the
+  screen without cropping or stretching.
+- **Background audio and picture-in-picture.** On Android and iOS, background playback drops to the
+  audio-only tier.
 - **Android Auto**, as an audio app: the feed and the phone's downloads, audio only.
 - **Android XR**: a spatial player in Full Space ([docs/android-xr.md](docs/android-xr.md)).
 - **Remotely curated extras**: a plain-text manifest that `:server` issues per account, so editing
@@ -41,15 +43,15 @@ Read about it: [Live, translated captions on mobile video](https://medium.com/pr
 | :--- | :---: | :---: | :---: |
 | Live and translated captions (Soniox, keys minted by `:server`) | ✅ | ✅ | ✅ |
 | ABR ladder synthesis and viewport-aware ABR | ✅ | ✅ | ✅ |
-| Manual quality override (Auto, 720p, audio, …) | ✅ | ✅ | ✅ |
 | Scrub frame previews | ✅ | ✅ | ✅ |
-| Live DVR (moving seek bar and jump-to-live) | ✅ | ✅ | ✅ |
+| Seek bar on live events (the nDVR window) | ✅ | ❌ | ✅ |
+| Jump to live | ✅ | ✅ | ❌ |
 | Pillarboxing and orientation handling | ✅ | ✅ | ✅ |
-| Background audio (audio-only tier) | ✅ | ✅ | ✅ |
+| Background audio (audio-only tier) | ✅ | ✅ | ❌ |
 | Picture-in-picture | ✅ | ✅ | ✅ |
 | Remote extras manifest | ✅ | ✅ | ✅ |
 | Offline HLS downloads | ✅ | ✅ | ❌ |
-| Preview disk cache | ✅ | ✅ | ❌ |
+| Preview disk cache | ✅ | ✅ | ✅ |
 | Memory governor (OOM prevention in PiP and background) | ✅ | ❌ | ❌ |
 
 ## Building
