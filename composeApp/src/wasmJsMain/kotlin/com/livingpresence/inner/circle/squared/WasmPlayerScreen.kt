@@ -102,6 +102,18 @@ internal external fun getHlsLevels(hls: kotlin.js.JsAny): String
 @JsFun("function setHlsLevel(hls, index) { if(hls) { hls.currentLevel = index; hls.loadLevel = index; } }")
 internal external fun setHlsLevel(hls: kotlin.js.JsAny, index: Int)
 
+/**
+ * Where hls.js keeps the tier of this [height], or -1 if it has none. Its list isn't the app's
+ * ladder: it leaves the audio-only tier out and runs from the lowest quality to the highest.
+ */
+@JsFun("""
+function hlsLevelOfHeight(hls, height) {
+    if (!hls || !hls.levels) return -1;
+    return hls.levels.findIndex(function(l) { return l.height === height; });
+}
+""")
+internal external fun hlsLevelOfHeight(hls: kotlin.js.JsAny, height: Int): Int
+
 @JsFun("""
 function attachAudioTap(videoElement, onAudioProcess) {
     if (!window.audioContext) {
@@ -306,25 +318,12 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
             }
         }
         
-        DisposableEffect(hlsInstance, renditions) {
-            var visibilityListener: kotlin.js.JsAny? = null
-            if (hlsInstance != null && renditions != null) {
-                visibilityListener = setupVisibilityListener(
-                    onHidden = {
-                        val audioIdx = renditions?.indexOfFirst { it.isAudioOnly } ?: -1
-                        if (audioIdx >= 0) {
-                            setHlsLevel(hlsInstance!!, audioIdx)
-                        }
-                    },
-                    onVisible = {
-                        setHlsLevel(hlsInstance!!, -1)
-                    }
-                )
-            }
-            onDispose {
-                visibilityListener?.let { removeVisibilityListener(it) }
-            }
-        }
+        // Nothing changes while the browser tab is hidden: the video goes on loading, so the
+        // sound goes on too. Sound alone isn't on offer, because hls.js drops the audio-only
+        // tier next to video ones. Loading 160p with a short buffer instead ran dry after 80 s
+        // hidden: hls.js refills a full buffer from a timer, which Chrome runs only about once
+        // a minute in a hidden tab it takes for silent. A longer buffer would leave the viewer
+        // with that much 160p to watch on return, or to load again.
 
         // Custom Controls Overlay
         var thumbCenterRootX by remember { mutableFloatStateOf(0f) }
@@ -387,8 +386,10 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
                                 renditions = renditions,
                                 onSetAuto = { hlsInstance?.let { setHlsLevel(it, -1) } },
                                 onPinToRendition = { rendition ->
-                                    val index = renditions?.filter { !it.isAudioOnly }?.indexOf(rendition) ?: -1
-                                    if (index >= 0) hlsInstance?.let { setHlsLevel(it, index) }
+                                    hlsInstance?.let { hls ->
+                                        val level = hlsLevelOfHeight(hls, rendition.height)
+                                        if (level >= 0) setHlsLevel(hls, level)
+                                    }
                                 },
                             )
                         },
@@ -469,25 +470,3 @@ internal external fun toggleFullscreenWeb(video: kotlin.js.JsAny)
 
 @JsFun("function togglePip(video) { if (document.pictureInPictureElement) { document.exitPictureInPicture().catch(function(e){}); } else if (video.requestPictureInPicture) { video.requestPictureInPicture().catch(function(e){}); } }")
 internal external fun togglePip(video: kotlin.js.JsAny)
-
-@JsFun("""
-function setupVisibilityListener(onHidden, onVisible) {
-    var listener = function() {
-        if (document.hidden) {
-            onHidden();
-        } else {
-            onVisible();
-        }
-    };
-    document.addEventListener("visibilitychange", listener);
-    return listener;
-}
-""")
-internal external fun setupVisibilityListener(onHidden: () -> Unit, onVisible: () -> Unit): kotlin.js.JsAny
-
-@JsFun("""
-function removeVisibilityListener(listener) {
-    document.removeEventListener("visibilitychange", listener);
-}
-""")
-internal external fun removeVisibilityListener(listener: kotlin.js.JsAny)
