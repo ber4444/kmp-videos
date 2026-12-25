@@ -128,13 +128,17 @@ class UpcomingConcertsTest {
         ).forEach { assertEquals(emptyList(), UpcomingConcerts.parse(it, NOW), it) }
     }
 
+    /** A concert that starts late has not been missed yet, so whoever asks just then still hears of it. */
     @Test
-    fun aDateIsDroppedOnceItHasPassedWithoutAskingAgain() = runBlocking<Unit> {
+    fun aDateIsKeptForHalfAnHourAfterItsTimeAndThenDroppedWithoutAskingAgain() = runBlocking<Unit> {
         nowMs = DEC_27.minusSeconds(60).toEpochMilli()
         val upcoming = upcoming()
         assertEquals(DEC_27, upcoming.dates()?.first())
 
-        nowMs = DEC_27.toEpochMilli()
+        nowMs = DEC_27.toEpochMilli() + 29.minutes.inWholeMilliseconds
+        assertEquals(DEC_27, upcoming.dates()?.first())
+
+        nowMs = DEC_27.toEpochMilli() + 30.minutes.inWholeMilliseconds
 
         assertEquals(listOf(JAN_2, JAN_3), upcoming.dates())
         assertEquals(2, requests.get())

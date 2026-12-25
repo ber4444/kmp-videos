@@ -229,6 +229,88 @@ class MainViewModelTest {
         assertEquals(listOf(concert), vm.uiState.value.availableEvents)
     }
 
+    @Test
+    fun aConcertThatHasStartedTurnsUpWithoutASpinner() = runTest {
+        var concerts = emptyList<EventInfo>()
+        var answer = CompletableDeferred(Unit)
+        val repo = object : VideoRepository(FakeHttpClient) {
+            override suspend fun loadEvents(forceRefresh: Boolean): List<EventInfo> {
+                answer.await()
+                return concerts
+            }
+        }
+        val vm = MainViewModel(repo, initialFeedSource = FeedSource.CONCERTS)
+        val live = EventInfo(eventNumber = 1_000_000, isLive = true, durationMs = 0)
+        concerts = listOf(live)
+        answer = CompletableDeferred()
+
+        vm.lookForNewConcerts()
+        assertFalse(vm.uiState.value.isLoadingVideos)
+
+        answer.complete(Unit)
+        assertEquals(listOf(live), vm.uiState.value.availableEvents)
+        assertEquals(listOf(live), PublishedFeed.events.value)
+    }
+
+    @Test
+    fun lookingForAConcertThatFailsChangesNothing() = runTest {
+        var fail = false
+        val recording = EventInfo(eventNumber = 1_000_000, isLive = false, durationMs = 1_000)
+        val repo = object : VideoRepository(FakeHttpClient) {
+            override suspend fun loadEvents(forceRefresh: Boolean): List<EventInfo> =
+                if (fail) error("offline") else listOf(recording)
+        }
+        val vm = MainViewModel(repo, initialFeedSource = FeedSource.CONCERTS)
+        val before = vm.uiState.value
+
+        fail = true
+        vm.lookForNewConcerts()
+
+        assertEquals(before, vm.uiState.value)
+    }
+
+    /** A refresh the viewer asked for is already on its way, and the member feed has no dates to wait for. */
+    @Test
+    fun nothingIsLookedForDuringALoadOrInTheMemberFeed() = runTest {
+        var loads = 0
+        val answer = CompletableDeferred<Unit>()
+        val repo = object : VideoRepository(FakeHttpClient) {
+            override suspend fun loadEvents(forceRefresh: Boolean): List<EventInfo> {
+                loads++
+                if (feedSource == FeedSource.CONCERTS) answer.await()
+                return emptyList()
+            }
+        }
+        val vm = MainViewModel(repo)
+        vm.lookForNewConcerts()
+        assertEquals(1, loads)
+
+        vm.openFeed(FeedSource.CONCERTS)
+        vm.lookForNewConcerts()
+        assertEquals(2, loads)
+    }
+
+    /** Someone who leaves while it is looked for must not find concerts in the feed they opened next. */
+    @Test
+    fun leavingTheConcertsEndsTheLooking() = runTest {
+        var answer = CompletableDeferred(Unit)
+        val repo = object : VideoRepository(FakeHttpClient) {
+            override suspend fun loadEvents(forceRefresh: Boolean): List<EventInfo> {
+                if (feedSource == FeedSource.DISCORD) return emptyList()
+                answer.await()
+                return listOf(EventInfo(eventNumber = 1_000_000, isLive = true, durationMs = 0))
+            }
+        }
+        val vm = MainViewModel(repo, initialFeedSource = FeedSource.CONCERTS)
+        answer = CompletableDeferred()
+        vm.lookForNewConcerts()
+
+        vm.openFeed(FeedSource.DISCORD)
+        answer.complete(Unit)
+
+        assertEquals(emptyList(), vm.uiState.value.availableEvents)
+    }
+
     /**
      * Membership withdrawn mid-session: the reload is refused. The refusal is
      * reported as one, so the gallery can say so and offer the landing page, and

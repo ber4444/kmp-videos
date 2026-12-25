@@ -122,7 +122,11 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - The Concerts page's note on the next videos comes from `:server` too
   (`/v1/concerts/upcoming`), which reads the dates off the web pages in
   `CONCERT_CALENDAR_URLS`. Neither the app nor the repo may name that website: the note
-  gives times only, in the viewer's time zone.
+  gives times only, in the viewer's time zone. Around a start time the page looks for the
+  concert by itself, once a minute until one is live (`LookForDueConcert`), and the note
+  says it is starting instead of skipping to the next date.
+- Concerts are always published at the same few addresses, all of which stay on the list,
+  so nobody adds a concert to it, and an address doesn't tell one concert from another.
 - `secrets.properties` (gitignored; copy `secrets.properties.example`) holds only
   `SONIOX_TOKEN_URL` and `DISCORD_CLIENT_ID`. Both are optional: an empty token
   URL falls back to `TranscriptionSecrets.DEFAULT_SONIOX_TOKEN_URL`, and an empty

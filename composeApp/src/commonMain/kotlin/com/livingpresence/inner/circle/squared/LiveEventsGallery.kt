@@ -327,6 +327,7 @@ private fun LiveBadge(modifier: Modifier = Modifier) {
 @Composable
 private fun GalleryErrorState(error: String, actionLabel: String, onAction: () -> Unit) {
     Column(
+        modifier = Modifier.padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -334,6 +335,7 @@ private fun GalleryErrorState(error: String, actionLabel: String, onAction: () -
             text = "Error: $error",
             color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
         )
         Button(onClick = onAction) {
             Text(actionLabel)

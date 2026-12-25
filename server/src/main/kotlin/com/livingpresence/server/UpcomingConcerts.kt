@@ -31,7 +31,18 @@ import kotlin.time.Duration.Companion.seconds
 /** When the next concerts are. Mirrored by `FeedConfig.upcomingConcertsUrl` in `composeApp`. */
 const val UPCOMING_CONCERTS_PATH = "/v1/concerts/upcoming"
 
-/** Start times still to come, soonest first, as ISO-8601 instants. */
+/**
+ * How long a start time is still given after it has come. Without this, someone who
+ * opens the Concerts page a minute into a late concert would be told only about the
+ * one after it, and the page would not know to look for this one. Mirrored by the
+ * constant of the same name in `composeApp`, which decides what the viewer is told.
+ */
+val CONCERT_LATE_ALLOWANCE: Duration = 30.minutes
+
+/**
+ * Start times as ISO-8601 instants, soonest first: those still to come, and one that
+ * came less than [CONCERT_LATE_ALLOWANCE] ago, whose concert may not be up yet.
+ */
 @Serializable
 data class UpcomingConcertDates(val dates: List<String>)
 
@@ -50,8 +61,8 @@ data class UpcomingConcertDates(val dates: List<String>)
  * those, so check it before pointing this at one.
  *
  * A page that can't be read keeps the dates it last gave, and is asked again after
- * [retryAfter] rather than [ttl]. A date is left out once it has passed, however
- * old the copy it came from.
+ * [retryAfter] rather than [ttl]. A date is left out [CONCERT_LATE_ALLOWANCE] after it
+ * has come, however old the copy it came from.
  */
 class UpcomingConcerts(
     private val httpClient: HttpClient,
@@ -68,12 +79,12 @@ class UpcomingConcerts(
 
     val isConfigured: Boolean get() = calendarUrls.isNotEmpty()
 
-    /** The start times still to come, or null when no page has ever been readable. */
+    /** The start times as [UpcomingConcertDates] gives them, or null when no page has ever been readable. */
     suspend fun dates(): List<Instant>? = mutex.withLock {
         if (clock() >= readAgainAtMs) readPages()
         if (lastRead.isEmpty()) return null
-        val now = Instant.ofEpochMilli(clock())
-        lastRead.values.flatten().filter { it > now }.distinct().sorted()
+        val oldest = Instant.ofEpochMilli(clock() - CONCERT_LATE_ALLOWANCE.inWholeMilliseconds)
+        lastRead.values.flatten().filter { it > oldest }.distinct().sorted()
     }
 
     private suspend fun readPages() {

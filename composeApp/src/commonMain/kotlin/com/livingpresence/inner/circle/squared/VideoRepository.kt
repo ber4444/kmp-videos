@@ -3,6 +3,8 @@ package com.livingpresence.inner.circle.squared
 import com.livingpresence.mediakit.EventCatalog
 import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.ExtraVideoCatalog
+import com.livingpresence.mediakit.InMemoryManifestStore
+import com.livingpresence.mediakit.ManifestStore
 import com.livingpresence.mediakit.MediaKitConfig
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -45,16 +47,20 @@ internal open class VideoRepository(
      * drops the previous account's cached results with it.
      */
     private var events: Pair<String, EventCatalog>? = null
-    private var extras: Pair<String, ExtraVideoCatalog>? = null
+    private var extras: Extras? = null
     private val catalogLock = Mutex()
     private val knownRecordings = KnownRecordings()
+
+    /** A manifest's catalogue, with the store it keeps the list in: see [loadExtras]. */
+    private class Extras(val manifestUrl: String, val catalog: ExtraVideoCatalog, val store: ManifestStore)
 
     /**
      * The full feed (event number, isLive, duration, title, stream URL): probed
      * events newest-first, then the manifest extras in manifest order.
      *
-     * A failure to load the extras is swallowed — the manifest is a bolt-on, and
-     * losing it should not take the events down with it. A failure to probe the
+     * A failure to load the members' extras is swallowed — the manifest is a bolt-on,
+     * and losing it should not take the events down with it. For the concerts the
+     * manifest is all there is, so there it throws. A failure to probe the
      * events still propagates, so the gallery can offer its retry, as does a
      * policy the service could not answer for.
      *
@@ -73,12 +79,33 @@ internal open class VideoRepository(
         FeedConfig.streamHost = policy.streamHost
 
         val probed = async { eventCatalog(policy.streamHost)?.loadEvents(forceRefresh).orEmpty() }
-        val extraVideos = async {
-            runCatching { extraCatalog(policy.manifestUrl)?.loadExtras(forceRefresh).orEmpty() }
-                .getOrDefault(emptyList())
+        val extraVideos = async { loadExtras(policy.manifestUrl, forceRefresh) }
+        // After the await, which a cancelled load doesn't get past: loadExtras answers it
+        // with an empty list, and that would make every known length forgotten.
+        val loadedExtras = extraVideos.await()?.let(knownRecordings::fillIn)
+        if (source == FeedSource.CONCERTS) {
+            loadedExtras?.asConcerts() ?: throw ConcertsUnavailableException()
+        } else {
+            probed.await() + loadedExtras.orEmpty()
         }
-        val loadedExtras = knownRecordings.fillIn(extraVideos.await())
-        probed.await() + if (source == FeedSource.CONCERTS) loadedExtras.asConcerts() else loadedExtras
+    }
+
+    /**
+     * The videos the manifest lists, or null when there are none to show because it
+     * could not be read, which is not the same as an empty list.
+     *
+     * [ExtraVideoCatalog] doesn't tell the two apart: it answers a failed fetch with the
+     * list it had, or with nothing. It stores every list it reads, though, so one that
+     * is still the old one after a refresh was not read. An older list that does have
+     * videos is still worth showing.
+     */
+    private suspend fun loadExtras(manifestUrl: String, forceRefresh: Boolean): List<EventInfo>? {
+        val extras = extrasFrom(manifestUrl) ?: return emptyList()
+        val before = extras.store.read()
+        val videos = runCatching { extras.catalog.loadExtras(forceRefresh) }.getOrDefault(emptyList())
+        val after = extras.store.read()
+        val wasRead = after != null && (!forceRefresh || after !== before)
+        return videos.takeIf { it.isNotEmpty() || wasRead }
     }
 
     /**
@@ -136,13 +163,19 @@ internal open class VideoRepository(
             ?: EventCatalog(httpClient, MediaKitConfig(host)).also { events = host to it }
     }
 
-    private suspend fun extraCatalog(manifestUrl: String): ExtraVideoCatalog? = catalogLock.withLock {
+    private suspend fun extrasFrom(manifestUrl: String): Extras? = catalogLock.withLock {
         if (manifestUrl.isBlank()) return@withLock null
-        extras?.takeIf { it.first == manifestUrl }?.second
-            ?: ExtraVideoCatalog(httpClient = httpClient, manifestUrl = manifestUrl)
-                .also { extras = manifestUrl to it }
+        extras?.takeIf { it.manifestUrl == manifestUrl } ?: InMemoryManifestStore().let { store ->
+            Extras(manifestUrl, ExtraVideoCatalog(httpClient, manifestUrl, store), store).also { extras = it }
+        }
     }
 }
+
+/**
+ * The list of concerts could not be read, so whether there are any is unknown. As with
+ * [FeedUnavailableException], an empty list would claim there is nothing to see.
+ */
+internal class ConcertsUnavailableException : Exception("Could not load the concerts. Check your connection.")
 
 /**
  * The feed service could not be reached, so what this account may watch is

@@ -158,6 +158,7 @@ internal fun App(navController: NavHostController = rememberNavController()) {
                         GalleryScreen(
                             uiState = uiState,
                             onRetry = mainViewModel::retryLoadingVideos,
+                            onConcertDue = mainViewModel::lookForNewConcerts,
                             onPlayEvent = { event ->
                                 mainViewModel.playVideo(event)
                                 onEventClick(event.eventNumber) {
@@ -335,6 +336,7 @@ internal fun InnerCircleSquaredTheme(content: @Composable () -> Unit) {
  * Full-screen gallery of available events. Hosts the [LiveEventsGallery] feed,
  * with the offline fallback in front of it and [GalleryExitButton] over it.
  *
+ * @param onConcertDue Look for a concert that should be starting: see [LookForDueConcert].
  * @param onExit Return to the landing page; member sessions are signed out after
  *   confirmation, while public browsing can be left immediately.
  * @param onRefused Return to the landing page after the feed service refused
@@ -344,6 +346,7 @@ internal fun InnerCircleSquaredTheme(content: @Composable () -> Unit) {
 internal fun GalleryScreen(
     uiState: MainUiState,
     onRetry: () -> Unit,
+    onConcertDue: () -> Unit,
     onPlayEvent: (EventInfo) -> Unit,
     onExit: () -> Unit,
     onRefused: () -> Unit,
@@ -376,6 +379,10 @@ internal fun GalleryScreen(
     val displayEvents = if (offlineEvents.isNotEmpty()) offlineEvents else uiState.availableEvents
     val displayError = if (offlineEvents.isNotEmpty()) null else uiState.videoLoadError
 
+    // The member feed has no dates, so neither the note nor the looking applies to it.
+    val isConcertLive = uiState.availableEvents.any { it.isLive }
+    LookForDueConcert(uiState.upcomingConcerts, isConcertLive, look = onConcertDue)
+
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         LiveEventsGallery(
             events = displayEvents,
@@ -390,7 +397,7 @@ internal fun GalleryScreen(
             } else null,
             onRemoveDownload = if (downloadController.isSupported) downloadController::remove else null,
             areDownloads = offlineEvents.isNotEmpty(),
-            upcoming = rememberUpcomingNote(uiState.upcomingConcerts),
+            upcoming = rememberUpcomingNote(uiState.upcomingConcerts, isConcertLive),
             errorActionLabel = if (uiState.isFeedRefused) BACK_TO_SIGN_IN else "Retry",
             onErrorAction = if (uiState.isFeedRefused) onRefused else onRetry,
         )
