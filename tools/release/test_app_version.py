@@ -23,7 +23,7 @@ def run(*args, stdin=""):
 
 class AppVersionTest(unittest.TestCase):
     def test_newest_release_is_compared_numerically_not_as_text(self):
-        self.assertEqual(app_version.latest(LS_REMOTE.splitlines(), "8.1.4"), (8, 10, 0))
+        self.assertEqual(app_version.latest(LS_REMOTE.splitlines(), "1.4.0"), (8, 10, 0))
 
     def test_other_and_prerelease_tags_are_ignored(self):
         self.assertEqual(app_version.parse(["refs/tags/build-9.9.9", "v9.0.0-rc1", "v9.0"]), [])
@@ -31,9 +31,9 @@ class AppVersionTest(unittest.TestCase):
     def test_bare_tag_names_are_accepted(self):
         self.assertEqual(app_version.parse(["v8.4.0", "", "v8.3.2"]), [(8, 4, 0), (8, 3, 2)])
 
-    def test_no_release_tag_starts_above_the_play_version(self):
-        self.assertEqual(run("current", stdin=""), "8.1.4")
-        self.assertEqual(run("next", stdin=""), "8.2.0")
+    def test_no_release_tag_starts_above_the_store_version(self):
+        self.assertEqual(run("current", stdin=""), "1.4.0")
+        self.assertEqual(run("next", stdin=""), "1.5.0")
 
     def test_previous_is_empty_before_the_first_release_tag(self):
         self.assertEqual(run("previous", stdin="x\trefs/tags/build-7016\n"), "")

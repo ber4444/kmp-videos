@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
+import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.MediaKitConfig
 import com.livingpresence.mediakit.RenditionTier
 import io.ktor.client.HttpClient
@@ -34,21 +35,21 @@ internal expect fun onEventClick(eventNumber: Int, defaultAction: () -> Unit)
 
 /**
  * Platform-specific thumbnail for a feed tile. Android renders a frame extracted
- * from the stream via a shared [PreviewFrameEngine]; wasmJs shows a poster
- * placeholder with a hover-to-play overlay.
+ * from the stream via a shared [PreviewFrameEngine]; wasmJs lays a paused video
+ * over the tile.
  *
- * @param eventNumber Identity of the entry — the cache key for the extracted
- *   frame, not necessarily a number the URL can be derived from (manifest extras
- *   are numbered synthetically).
- * @param streamUrl The playlist to pull the frame from. For a numbered event the
- *   platform may substitute a cheaper rendition of the same stream.
+ * @param event The entry. The frame is pulled from its playlist, or for a numbered
+ *   event a cheaper rendition of the same stream, and cached by [pictureKey], not by
+ *   the entry's number, which the next concert may get.
+ * @param mayCapture False for a tile that stands for a download: only a frame cached
+ *   earlier is shown, because by now the address may play another concert.
  * @param contentDescription Accessibility description for the thumbnail.
  * @param modifier Layout modifier from the tile.
  */
 @Composable
 internal expect fun LiveEventThumbnail(
-    eventNumber: Int,
-    streamUrl: String,
+    event: EventInfo,
+    mayCapture: Boolean,
     contentDescription: String?,
     modifier: Modifier,
 )
@@ -87,7 +88,8 @@ internal fun parseEventNumber(url: String): Int? = MediaKitConfig.eventNumberIn(
  * ExoPlayer for `/live/event13_160p/playlist.m3u8?DVR`, a path with no scheme or
  * host, and the scrub bubble only ever showed the time. iOS read it fresh at each
  * scrub, which served members and left concerts and review accounts with the
- * same bare path and no frame.
+ * same bare path and no frame. So did the web, where that path is one on the web
+ * host, which answered 404.
  */
 internal fun siblingRenditionUrl(streamUrl: String, tier: RenditionTier): String? {
     val eventNumber = MediaKitConfig.eventNumberIn(streamUrl) ?: return null

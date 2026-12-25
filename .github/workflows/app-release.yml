@@ -4,8 +4,8 @@ name: App release
 # GitHub release. Modelled on compose-multiplatform-chess's app-release.yml.
 #
 #   1. version  — the next version name: the newest vMAJOR.MINOR.PATCH tag with its minor part
-#                 bumped (tools/release/app_version.py; 8.1.4 before the first tag, the version
-#                 Google Play last got, so the first release is 8.2.0 on both stores). A scheduled
+#                 bumped (tools/release/app_version.py; 1.4.0 before the first tag, the version
+#                 both stores last got, so the first release is 1.5.0 on both stores). A scheduled
 #                 run with no commit since that tag ships nothing.
 #   2. android, ios — the store workflows, called with that version name. Each keeps its own build
 #                 number rule (the store's highest + 1); only the version name is shared.

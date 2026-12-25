@@ -15,11 +15,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.livingpresence.mediakit.LadderResolver
 import com.livingpresence.mediakit.MediaKitConfig
+import com.livingpresence.mediakit.RenditionTier
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.js.Js
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.w3c.dom.HTMLImageElement
 import org.w3c.dom.HTMLVideoElement
 import kotlinx.browser.document
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 @JsFun("""
 function createBlobUrl(text, mimeType) {
@@ -102,6 +109,31 @@ internal external fun getHlsLevels(hls: kotlin.js.JsAny): String
 @JsFun("function setHlsLevel(hls, index) { if(hls) { hls.currentLevel = index; hls.loadLevel = index; } }")
 internal external fun setHlsLevel(hls: kotlin.js.JsAny, index: Int)
 
+/**
+ * Where hls.js keeps the tier of this [height], or -1 if it has none. Its list isn't the app's
+ * ladder: it leaves the audio-only tier out and runs from the lowest quality to the highest.
+ */
+@JsFun("""
+function hlsLevelOfHeight(hls, height) {
+    if (!hls || !hls.levels) return -1;
+    return hls.levels.findIndex(function(l) { return l.height === height; });
+}
+""")
+internal external fun hlsLevelOfHeight(hls: kotlin.js.JsAny, height: Int): Int
+
+/** The declared rate of the tier hls.js is loading, or 0 while it has none. */
+@JsFun("""
+function hlsLoadingBitrate(hls) {
+    var level = hls.levels && hls.levels[hls.loadLevel];
+    return level ? level.bitrate : 0;
+}
+""")
+internal external fun hlsLoadingBitrate(hls: kotlin.js.JsAny): Double
+
+/** How fast hls.js finds the link to be, in bits per second. */
+@JsFun("function hlsLinkBitrate(hls) { return hls.bandwidthEstimate; }")
+internal external fun hlsLinkBitrate(hls: kotlin.js.JsAny): Double
+
 @JsFun("""
 function attachAudioTap(videoElement, onAudioProcess) {
     if (!window.audioContext) {
@@ -151,6 +183,15 @@ function getBufferedAfter(video) {
 """)
 internal external fun getBufferedAfter(video: kotlin.js.JsAny): Double
 
+/** How long the slider has to rest before a preview is downloaded for that spot. */
+private val SCRUB_REST = 150.milliseconds
+
+/** How long a preview may take. See [ScrubPreviewGate]. */
+private val PREVIEW_LIMIT = 3.seconds
+
+/** A scrub preview, as a data URL, and the second of the video it shows. */
+private class WebScrubPreview(val seconds: Int, val dataUrl: String)
+
 @Composable
 internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: () -> Unit) {
     val eventNumber = parseEventNumber(url)
@@ -192,7 +233,13 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
     // Scrub Preview State
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableStateOf(0f) }
-    var previewDataUrl by remember { mutableStateOf<String?>(null) }
+    var preview by remember(url) { mutableStateOf<WebScrubPreview?>(null) }
+    val previewGate = remember(url) { ScrubPreviewGate() }
+    // From the played URL, like the ladder: a concert is issued no host of its own.
+    val previewUrl = remember(url) { siblingRenditionUrl(url, RenditionTier.P160) }
+    val pictureKey = remember(url) {
+        pictureKey(url, PublishedFeed.findByStreamUrl(url)?.recordingMs, Clock.System.now().toEpochMilliseconds())
+    }
 
     // Keep the slider thumb tracking playback while not being dragged — shared with
     // Android/iOS via [playbackTrackingFraction]. Live HLS duration grows, so a
@@ -202,8 +249,46 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
             ?.let { scrubFraction = it }
     }
 
-    LaunchedEffect(Unit) {
+    DisposableEffect(Unit) {
         initPreviewEngine()
+        onDispose { closePreviewEngine() }
+    }
+
+    // The last second has no frame to show at its end, so a drag to the far right stops short of it.
+    val previewSeconds = if (isScrubbing) {
+        (scrubPreviewPosition(((duration * scrubFraction).coerceAtMost(duration - 1) * 1000).toLong()) / 1000).toInt()
+            .coerceAtLeast(0)
+    } else 0
+
+    // Every move to another spot restarts this, which gives up the spot before it.
+    LaunchedEffect(url, isScrubbing, previewSeconds) {
+        preview = null
+        if (!isScrubbing) {
+            previewGate.dragEnded()
+            closePreviewEngine()
+            return@LaunchedEffect
+        }
+        if (previewUrl == null || duration <= 0.0) return@LaunchedEffect
+        val saved = savedPreviewFrame(pictureKey, previewSeconds)
+        if (saved != null) {
+            preview = WebScrubPreview(previewSeconds, saved)
+            return@LaunchedEffect
+        }
+        delay(SCRUB_REST)
+        val hls = hlsInstance
+        val mayDownload = previewGate.mayDownload(
+            indicatedBitrate = hls?.let(::hlsLoadingBitrate) ?: 0.0,
+            renditions = renditions,
+            linkBitrate = hls?.let(::hlsLinkBitrate) ?: 0.0,
+        )
+        if (!mayDownload) return@LaunchedEffect
+        val frame = withTimeoutOrNull(PREVIEW_LIMIT) { capturePreviewFrame(pictureKey, previewUrl, previewSeconds) }
+        if (frame == null) {
+            previewGate.timedOut()
+            closePreviewEngine()
+            return@LaunchedEffect
+        }
+        preview = WebScrubPreview(previewSeconds, frame)
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -306,34 +391,21 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
             }
         }
         
-        DisposableEffect(hlsInstance, renditions) {
-            var visibilityListener: kotlin.js.JsAny? = null
-            if (hlsInstance != null && renditions != null) {
-                visibilityListener = setupVisibilityListener(
-                    onHidden = {
-                        val audioIdx = renditions?.indexOfFirst { it.isAudioOnly } ?: -1
-                        if (audioIdx >= 0) {
-                            setHlsLevel(hlsInstance!!, audioIdx)
-                        }
-                    },
-                    onVisible = {
-                        setHlsLevel(hlsInstance!!, -1)
-                    }
-                )
-            }
-            onDispose {
-                visibilityListener?.let { removeVisibilityListener(it) }
-            }
-        }
+        // Nothing changes while the browser tab is hidden: the video goes on loading, so the
+        // sound goes on too. Sound alone isn't on offer, because hls.js drops the audio-only
+        // tier next to video ones. Loading 160p with a short buffer instead ran dry after 80 s
+        // hidden: hls.js refills a full buffer from a timer, which Chrome runs only about once
+        // a minute in a hidden tab it takes for silent. A longer buffer would leave the viewer
+        // with that much 160p to watch on return, or to load again.
 
         // Custom Controls Overlay
         var thumbCenterRootX by remember { mutableFloatStateOf(0f) }
-        var controlsBoxTop by remember { mutableFloatStateOf(0f) }
+        var controlsWidthPx by remember { mutableFloatStateOf(0f) }
 
         Box(modifier = Modifier.fillMaxSize()) {
             PlayerControlsOverlay(
                 modifier = Modifier.fillMaxSize().onGloballyPositioned {
-                    controlsBoxTop = it.boundsInWindow().bottom - 120f // Approximate bottom controls height
+                    controlsWidthPx = it.size.width.toFloat()
                 },
                 isPlaying = isPlaying,
                 durationMs = (duration * 1000).toLong(),
@@ -345,21 +417,11 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
                 onSliderValueChange = { frac ->
                     isScrubbing = true
                     scrubFraction = frac
-                    val target = (frac * duration).toDouble()
-                    if (eventNumber != null) {
-                        val url160p = MediaKitConfig.Default.renditionUrl(eventNumber, com.livingpresence.mediakit.RenditionTier.P160)
-                        requestFrame(eventNumber, url160p, target) { dataUrl ->
-                            if (isScrubbing && scrubFraction == frac) {
-                                previewDataUrl = dataUrl
-                            }
-                        }
-                    }
                 },
                 onSliderValueChangeFinished = {
                     isScrubbing = false
                     val target = (scrubFraction * duration).toDouble()
                     videoElement?.let { seekVideo(it, target) }
-                    previewDataUrl = null
                 },
                 onPlayPauseToggle = {
                     videoElement?.let { if (isPlaying) pauseVideo(it) else playVideo(it) }
@@ -387,8 +449,10 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
                                 renditions = renditions,
                                 onSetAuto = { hlsInstance?.let { setHlsLevel(it, -1) } },
                                 onPinToRendition = { rendition ->
-                                    val index = renditions?.filter { !it.isAudioOnly }?.indexOf(rendition) ?: -1
-                                    if (index >= 0) hlsInstance?.let { setHlsLevel(it, index) }
+                                    hlsInstance?.let { hls ->
+                                        val level = hlsLevelOfHeight(hls, rendition.height)
+                                        if (level >= 0) setHlsLevel(hls, level)
+                                    }
                                 },
                             )
                         },
@@ -408,22 +472,29 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
                 }
             )
 
-            if (isScrubbing && previewDataUrl != null) {
-                DisposableEffect(thumbCenterRootX, controlsBoxTop, previewDataUrl) {
-                    val img = document.createElement("img") as org.w3c.dom.HTMLImageElement
+            // A picture shows only under its own time, never the last spot's under the new one.
+            val shownPreview = preview?.takeIf { isScrubbing && it.seconds == previewSeconds }
+            if (shownPreview != null) {
+                val img = remember(shownPreview) { document.createElement("img") as HTMLImageElement }
+                val place = scrubPreviewOffset(thumbCenterRootX, bottomBarTopPx, controlsWidthPx, density)
+                SideEffect {
+                    img.style.setProperty("left", "${place.x}px")
+                    img.style.setProperty("top", "${place.y}px")
+                }
+                DisposableEffect(img) {
                     img.style.apply {
                         setProperty("position", "absolute")
-                        setProperty("left", "${thumbCenterRootX - 70}px")
-                        setProperty("top", "${controlsBoxTop - 90}px")
-                        setProperty("width", "140px")
-                        setProperty("height", "80px")
+                        setProperty("box-sizing", "border-box")
+                        setProperty("width", "${SCRUB_PREVIEW_WIDTH_CSS}px")
+                        setProperty("height", "${SCRUB_PREVIEW_HEIGHT_CSS}px")
                         setProperty("z-index", "100")
+                        setProperty("pointer-events", "none")
                         setProperty("border", "2px solid white")
                         setProperty("border-radius", "4px")
                         setProperty("object-fit", "cover")
                         setProperty("background", "black")
                     }
-                    img.src = previewDataUrl!!
+                    img.src = shownPreview.dataUrl
                     document.body?.appendChild(img)
                     onDispose { img.remove() }
                 }
@@ -469,25 +540,3 @@ internal external fun toggleFullscreenWeb(video: kotlin.js.JsAny)
 
 @JsFun("function togglePip(video) { if (document.pictureInPictureElement) { document.exitPictureInPicture().catch(function(e){}); } else if (video.requestPictureInPicture) { video.requestPictureInPicture().catch(function(e){}); } }")
 internal external fun togglePip(video: kotlin.js.JsAny)
-
-@JsFun("""
-function setupVisibilityListener(onHidden, onVisible) {
-    var listener = function() {
-        if (document.hidden) {
-            onHidden();
-        } else {
-            onVisible();
-        }
-    };
-    document.addEventListener("visibilitychange", listener);
-    return listener;
-}
-""")
-internal external fun setupVisibilityListener(onHidden: () -> Unit, onVisible: () -> Unit): kotlin.js.JsAny
-
-@JsFun("""
-function removeVisibilityListener(listener) {
-    document.removeEventListener("visibilitychange", listener);
-}
-""")
-internal external fun removeVisibilityListener(listener: kotlin.js.JsAny)

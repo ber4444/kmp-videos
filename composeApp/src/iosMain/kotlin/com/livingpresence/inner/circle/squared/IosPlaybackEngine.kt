@@ -1,9 +1,12 @@
 package com.livingpresence.inner.circle.squared
 
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Owns playback on iOS, as `PlaybackService` does on Android: one stream at a time, played
@@ -21,6 +24,9 @@ internal object IosPlaybackEngine : PlayerTransport {
     /** What is playing now, for everything but the player screen, which reads [IosPlayback]. */
     val state: StateFlow<EngineState> = mutableState.asStateFlow()
 
+    /** The URL that is playing, or null. A download isn't removed while its address plays. */
+    val playingUrl: Flow<String?> = state.map { it.item?.url }.distinctUntilChanged()
+
     private var current: IosPlayback? = null
     private var nowPlaying: NowPlayingPublisher? = null
 
@@ -33,16 +39,26 @@ internal object IosPlaybackEngine : PlayerTransport {
      * screen calls [IosPlayback.attachScreen] once it is up, and [release] as it goes.
      */
     fun open(url: String): IosPlayback {
-        current?.takeIf { it.item.url == url }?.let {
+        val entry = PublishedFeed.findByStreamUrl(url)
+        val item = EngineItem(
+            url,
+            title = entry?.title ?: titleFor(url),
+            eventNumber = entry?.eventNumber,
+            recordingMs = if (entry != null) entry.recordingMs else RecordingTag.lengthIn(url),
+        )
+        playing(item)?.let {
             it.play()
             return it
         }
-        val entry = PublishedFeed.findByStreamUrl(url)
-        return start(
-            EngineItem(url, title = entry?.title ?: titleFor(url), eventNumber = entry?.eventNumber),
-            audioOnly = false,
-            wantsVideo = false,
-        )
+        return start(item, audioOnly = false, wantsVideo = false)
+    }
+
+    /**
+     * The current playback, if it is of [item]. A download is only while it still is what
+     * [item] means: its address may have moved on to the next concert.
+     */
+    private fun playing(item: EngineItem): IosPlayback? = current?.takeIf {
+        it.item.url == item.url && (it.localFile == null || it.localFile == IOSDownloads.localFileFor(item))
     }
 
     /**
@@ -50,7 +66,7 @@ internal object IosPlaybackEngine : PlayerTransport {
      * is downloaded, unless a player screen shows the same stream.
      */
     fun play(item: EngineItem, wantVideo: Boolean) {
-        val playing = current?.takeIf { it.item.url == item.url }
+        val playing = playing(item)
         if (playing != null) {
             playing.showVideoOutsideTheApp(wantVideo)
             playing.play()

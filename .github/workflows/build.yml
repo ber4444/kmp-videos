@@ -225,6 +225,35 @@ jobs:
           path: server/build/reports/tests/
           if-no-files-found: ignore
 
+  # The image `fly deploy` builds. The tests above never touch server/Dockerfile, and
+  # Dependabot raises the digests it pins, so without this the first to find out that the
+  # image no longer builds or starts would be a deploy.
+  server-image:
+    name: Token service image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      # The context is the repository root, as on Fly (see server/fly.toml).
+      - name: Build the image
+        run: docker build -f server/Dockerfile -t token-service .
+
+      # The server refuses to boot without these two, so they are set to made-up values.
+      # Nothing here calls Soniox or Discord. The memory limit is the Fly machine's.
+      - name: Check that it starts and answers
+        run: |
+          docker run -d --name token-service --memory 512m -p 8080:8080 \
+            -e SONIOX_API_KEY=not-a-key -e APOLLO_GUILD_ID=0 token-service
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8080/health
+          docker exec token-service java -version
+
+      - name: Show the server's log
+        if: failure()
+        run: docker logs token-service
+
   docs:
     name: Dokka API docs
     runs-on: ubuntu-latest

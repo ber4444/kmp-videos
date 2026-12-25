@@ -1,6 +1,7 @@
 package com.livingpresence.inner.circle.squared
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import com.livingpresence.mediakit.EventInfo
 import com.livingpresence.mediakit.PlaylistInspector
@@ -13,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
@@ -89,10 +91,13 @@ private class WasmDownloadController : DownloadController {
         if (event.isLive) return
         // The feed ID may be synthetic even when the URL names a numbered stream
         // (a public concert), so the tier comes from the URL. Every state records
-        // it, because the offline fallback cannot rebuild it from that ID.
-        val masterUrl = event.downloadUrl(tier.toRenditionTier())
+        // it, because the offline fallback cannot rebuild it from that ID, and tagged,
+        // because the tile finds its download by the recording (downloadOf).
+        val taggedUrl = event.taggedDownloadUrl(tier.toRenditionTier())
+        val masterUrl = RecordingTag.strip(taggedUrl)
+        val number = _states.value.numberForDownloading(event)
         fun state(status: DownloadStatus, percent: Float) =
-            event.eventNumber to EventDownloadState(event.eventNumber, status, percent, masterUrl, event.title)
+            number to EventDownloadState(number, status, percent, taggedUrl, event.title)
         _states.update { it + state(DownloadStatus.QUEUED, 0f) }
 
         val job = scope.launch {
@@ -118,7 +123,7 @@ private class WasmDownloadController : DownloadController {
                 val filename = "event_${event.eventNumber}_${tier.name.lowercase()}.ts"
 
                 downloadTsSegments(
-                    jobId = event.eventNumber,
+                    jobId = number,
                     filename = filename,
                     urlsJson = urlsJson,
                     onProgress = { progress ->
@@ -134,16 +139,16 @@ private class WasmDownloadController : DownloadController {
                             println("Download failed: $error")
                             _states.update { it + state(DownloadStatus.FAILED, 0f) }
                         }
-                        activeJobs.remove(event.eventNumber)
+                        activeJobs.remove(number)
                     }
                 )
             } catch (e: Exception) {
                 println("Download setup failed: ${e.message}")
                 _states.update { it + state(DownloadStatus.FAILED, 0f) }
-                activeJobs.remove(event.eventNumber)
+                activeJobs.remove(number)
             }
         }
-        activeJobs[event.eventNumber] = job
+        activeJobs[number] = job
     }
 
     override fun remove(eventNumber: Int) {
@@ -157,4 +162,10 @@ private class WasmDownloadController : DownloadController {
 }
 
 @Composable
-internal actual fun rememberDownloadController(): DownloadController = remember { WasmDownloadController() }
+internal actual fun rememberDownloadController(): DownloadController {
+    val controller = remember { WasmDownloadController() }
+    // Only the entry goes: the file is the browser's, in the viewer's own Downloads folder.
+    // Nothing plays from it here, so there is nothing to wait for.
+    LaunchedEffect(controller) { controller.removeReplaced(PublishedFeed.lastLoaded, flowOf(null)) }
+    return controller
+}

@@ -5,9 +5,17 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.HttpResponseData
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -262,6 +270,108 @@ class VideoRepositoryTest {
         repo.loadEvents(forceRefresh = true)
 
         assertEquals(2, fetches)
+    }
+
+    /**
+     * A refresh with no connection lists the concerts again from the manifest it has, but
+     * can't ask how long they are. A downloaded one is recognised by its length.
+     */
+    @Test
+    fun aRefreshWithNoConnectionKeepsTheLengthsOfTheConcerts() = runTest {
+        var online = true
+        val client = backend(HOST, EXTRAS_MANIFEST) { if (!online) throw RuntimeException("offline") }
+        val repo = VideoRepository(client, policy(client))
+        repo.feedSource = FeedSource.CONCERTS
+        val loaded = repo.loadEvents()
+        assertEquals(10_000, loaded.single().durationMs)
+
+        online = false
+
+        assertEquals(loaded, repo.loadEvents(forceRefresh = true))
+    }
+
+    /** The Concerts page starts loads by itself, and cancels one when another begins or the page closes. */
+    @Test
+    fun aCancelledRefreshForgetsNoLengths() = runTest {
+        val recording = backend(HOST, EXTRAS_MANIFEST)
+        val asked = CompletableDeferred<Unit>()
+        var answer: suspend MockRequestHandleScope.(String) -> HttpResponseData = { text(recording.get(it).bodyAsText()) }
+        val repo = VideoRepository(HttpClient(MockEngine { answer(it.url.toString()) }))
+        repo.feedSource = FeedSource.CONCERTS
+        val loaded = repo.loadEvents()
+        assertEquals(10_000, loaded.single().durationMs)
+
+        answer = { asked.complete(Unit); awaitCancellation() }
+        val refresh = launch { repo.loadEvents(forceRefresh = true) }
+        asked.await()
+        refresh.cancelAndJoin()
+        answer = { error("offline") }
+
+        assertEquals(loaded, repo.loadEvents(forceRefresh = true))
+    }
+
+    /** "No events available" is for a list that was read and is empty, as between concerts. */
+    @Test
+    fun aConcertListThatCannotBeReadFailsRatherThanLookingEmpty() = runTest {
+        val down: suspend MockRequestHandleScope.() -> HttpResponseData = { respond("", HttpStatusCode.BadGateway) }
+        val offline: suspend MockRequestHandleScope.() -> HttpResponseData = { error("offline") }
+
+        listOf(down, offline).forEach { answer ->
+            listOf(false, true).forEach { forceRefresh ->
+                assertFailsWith<ConcertsUnavailableException> { concerts(answer).loadEvents(forceRefresh) }
+            }
+        }
+        assertTrue(concerts { text("\n") }.loadEvents().isEmpty())
+    }
+
+    /** What was true at the last look says nothing about now, unless there is still a concert to show. */
+    @Test
+    fun aFailedRefreshKeepsTheConcertsButNotAnEmptyList() = runTest {
+        var list: String? = "\n"
+        val repo = concerts { list?.let { text(it) } ?: respond("", HttpStatusCode.BadGateway) }
+        assertTrue(repo.loadEvents(forceRefresh = true).isEmpty())
+
+        list = null
+        assertFailsWith<ConcertsUnavailableException> { repo.loadEvents(forceRefresh = true) }
+
+        list = "$HOST/concert/playlist.m3u8 Public concert"
+        assertEquals(1, repo.loadEvents(forceRefresh = true).size)
+        list = null
+        assertEquals(listOf("Public concert"), repo.loadEvents(forceRefresh = true).map { it.title })
+    }
+
+    /** Leaving Concerts while it loads must not end as an error, which the next feed would then show. */
+    @Test
+    fun aConcertLoadThatIsCancelledIsNotAFailure() = runTest {
+        val asked = CompletableDeferred<Unit>()
+        val repo = concerts { asked.complete(Unit); awaitCancellation() }
+        var outcome: Throwable? = null
+        val load = launch { outcome = runCatching { repo.loadEvents() }.exceptionOrNull() }
+        asked.await()
+
+        load.cancelAndJoin()
+
+        assertTrue(outcome is CancellationException, "$outcome")
+    }
+
+    /** For members the list only adds to the events, so losing it is no reason to lose those. */
+    @Test
+    fun aMemberKeepsTheEventsWhenTheExtrasCannotBeRead() = runTest {
+        val client = backend(HOST, manifestUrl = "$HOST/live/event404/no-such-list.txt")
+
+        assertEquals(listOf("Event 1"), VideoRepository(client, policy(client)).loadEvents().map { it.title })
+    }
+
+    /** The public feed, with [list] answering for the list and one recording behind it. */
+    private fun concerts(list: suspend MockRequestHandleScope.() -> HttpResponseData): VideoRepository {
+        val recording = backend(HOST, EXTRAS_MANIFEST)
+        val client = HttpClient(
+            MockEngine { request ->
+                val url = request.url.toString()
+                if (url == FeedConfig.concertsManifestUrl) list() else text(recording.get(url).bodyAsText())
+            },
+        )
+        return VideoRepository(client).apply { feedSource = FeedSource.CONCERTS }
     }
 
     private fun policy(client: HttpClient) = FeedPolicyClient(

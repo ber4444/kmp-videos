@@ -123,7 +123,11 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - The Concerts page's note on the next videos comes from `:server` too
   (`/v1/concerts/upcoming`), which reads the dates off the web pages in
   `CONCERT_CALENDAR_URLS`. Neither the app nor the repo may name that website: the note
-  gives times only, in the viewer's time zone.
+  gives times only, in the viewer's time zone. Around a start time the page looks for the
+  concert by itself, once a minute until one is live (`LookForDueConcert`), and the note
+  says it is starting instead of skipping to the next date.
+- Concerts are always published at the same few addresses, all of which stay on the list,
+  so nobody adds a concert to it, and an address doesn't tell one concert from another.
 - `secrets.properties` (gitignored; copy `secrets.properties.example`) holds only
   `SONIOX_TOKEN_URL` and `DISCORD_CLIENT_ID`. Both are optional: an empty token
   URL falls back to `TranscriptionSecrets.DEFAULT_SONIOX_TOKEN_URL`, and an empty
@@ -196,7 +200,17 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - **A link that is only slow says "Slow connection" on both platforms, after a 2 s stall.**
   `SlowLinkMonitor` decides when. iOS feeds it from `IosPlayback`'s 250 ms look, Android
   from `PlayerState`'s 500 ms poll, and `PlayerState.linkNotice` picks what Android shows: a
-  lost connection outranks a slow one, and nothing shows before the first frame.
+  lost connection outranks a slow one, and nothing shows before the first frame but "sound
+  only".
+- **On Android, a link that can't carry 160p gets the sound without a picture**
+  (`SoundOnlyFallback`). AVPlayer drops to the ladder's audio-only tier by itself; ExoPlayer
+  can't (below), and at 250 kbps it froze for 2.5 s about every 9 s. So with the buffer nearly
+  empty and the bandwidth estimate below what 160p takes, `BackgroundAudioSwapper` makes the
+  swap it makes for a hidden screen, without the grace period. The picture comes back once a
+  160p segment, timed with `measureLink`, arrives with room to spare; the estimate alone can't
+  tell, as audio segments are too small. The server declares 160p at 262 kbps and it takes
+  about 356, hence the margins. Test it with `drop` *and* recovery, and near 300 kbps, where a
+  careless threshold would flip back and forth.
 - **R8**: `androidApp/proguard-rules.pro` deliberately has no blanket
   `-keep class pkg.** { *; }` rules. Libraries ship their consumer rules, and AGP
   keeps manifest components. Add a targeted rule only for a demonstrated
@@ -209,6 +223,24 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   or wrong badge. The resource link fails if a pinned resource comes out at any
   other ID, for example after Media3 renames the icon. Pin a resource there too if
   something outside the app keeps its ID. The file takes no comments.
+- **Neither an address nor an event number identifies a concert.** Every public concert is
+  published at one of the same two addresses, and its number is its place in the list, which
+  moves. Matched by those, an old download played in place of the next concert and lent it its
+  tick and poster. `RecordingIdentity.kt` (`commonMain`) has the rule both platforms use: a
+  recording is its address plus its length, a live stream is never what was downloaded, and a
+  stream whose length isn't known matches nothing. Look a download up with `downloadOf` or
+  `downloadToPlay`, and cache pictures under `pictureKey`. Titles don't count: they are typed
+  by hand, often late. A download's URL carries the length as a fragment (`#recording=…`,
+  `RecordingTag`), which is never sent to a server. On Android it is part of the cache key, so
+  don't strip it there: without it, downloading the new concert read the old one's playlist
+  from the cache and saved the old recording again. A download from before the tag is measured
+  from its own media.
+  Once a newer video is at the address, the older download is removed (`replacedBy`,
+  `removeReplaced`), in every feed alike, and the new one is left for the viewer to download.
+  Removing needs proof: a *finished* recording more than a minute longer or shorter. A failed
+  or offline check is none, nor is a live stream, as a cut-off playlist looks live too. A
+  download that is playing is removed only after it stops. Every feed load has to reach
+  `PublishedFeed`, or nothing is removed.
 - **Security dependency floors are listed three times**: the `buildscript` block in
   `settings.gradle.kts`, the `buildscript` block in `build.gradle.kts`, and
   `forceSecurityPatchedVersions()` in `build.gradle.kts`. To raise a floor, change
@@ -361,6 +393,29 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - Changing what the app sends where (audio, tokens, identifiers) means updating
   the privacy policy in `docs/privacy/index.html`, the page Google Play and the
   App Store link to.
+- **On the web, a paused hls.js player goes on downloading**, by default until it holds 10
+  minutes: a gallery tile loaded 300 segments (22 MB) for one still, and again for every step
+  of a scroll. Give a player that only shows a frame `maxMaxBufferLength: 1`, as the tiles and
+  the scrub previews do. That doesn't stop a live stream's playlist from being loaded every few
+  seconds: call `stopLoad()` once the frame is there, or `destroy()` when nobody needs the
+  player any more. The scrub previews' frames stay in IndexedDB for good, hence `pictureKey`.
+- **On the web, a scrub preview is downloaded only where the link has room beside the video**:
+  600 kbps over the tier hls.js loads (`ScrubPreviewGate`). The rule iOS has, "not on the
+  lowest tier", let them through at 1200 kbps, where 720p leaves nearly nothing: three drags
+  stopped the video for 1.6 s, cost it 720p and brought no picture. So on a slow link the web
+  shows only frames it has saved. Each drag gets a preview player of its own, gone when the
+  slider is let go. Test with a 200 kB playlist, as a concert of hours has: it costs more than
+  the frame.
+- **In Safari, seek a paused hls.js player into a segment, not to its edge.** The data may start
+  some 20 ms after the segment's time in the playlist. Chrome ends a seek to that time all the
+  same, Safari now and then never does, and hls.js only helps a video that is playing. The scrub
+  previews step in by themselves (`WasmPreviewFrameEngine.kt`). It took rests of 3 s on the
+  slider to see it, once in about eight, so test in the iPhone Simulator's Safari too.
+- **HTML laid over the web canvas is placed in CSS pixels, and Compose measures in device
+  pixels.** Divide by `LocalDensity.current.density`, as the tiles' stills and the player's video
+  do. Without it things look right on a 1x screen only: the stills came out three times too big
+  on an iPhone. Check at a pixel ratio of 2 or 3. Whatever lies there also hides what Compose
+  draws under it.
 - **The web landing page links the stores and the privacy policy.** `AppLinks.kt`
   holds the App Store, Google Play and privacy policy URLs; `showsAppLinks` is
   true only on wasm, since store builds are already installed from those stores.
@@ -370,6 +425,14 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   redraw them. Android loads no Compose resources, so its badge painters are
   blank stand-ins for the host tests. If one of those URLs changes, change it in
   the README too.
+- **On the web, a hidden tab keeps its quality, and hls.js numbers the tiers its own way.** It
+  drops the audio-only tier next to video ones and sorts the rest from lowest to highest, so
+  an index into the app's ladder picks the wrong tier or none: that stopped every video whose
+  tab was hidden (#245). Find a level with `hlsLevelOfHeight`. Don't shrink the buffer of a
+  hidden tab to save data either. Chrome runs the timers of one it takes for silent about once
+  a minute, and a 15 s buffer ran dry in between. Test with a tab that is really hidden, for
+  minutes: Playwright keeps every page visible, so drive Chrome over DevTools and open a second
+  tab with `Target.activateTarget`.
 - Gradle comments in this repo explain *why* a setting exists, usually with the
   failure it prevents. Read them before changing a setting, and write new ones
   the same way.

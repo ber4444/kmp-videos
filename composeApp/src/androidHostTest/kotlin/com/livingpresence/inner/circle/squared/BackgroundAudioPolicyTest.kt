@@ -306,6 +306,69 @@ class BackgroundAudioPolicyTest {
         job.cancel()
     }
 
+    @Test
+    fun aLinkTooSlowForAPictureDropsToSoundAtOnceAndBackAgain() = runTest {
+        player.playScreenItem(positionMs = 600_000)
+        val swapper = swapper()
+        val tooSlow = MutableStateFlow(false)
+        val job = launch { swapper.follow(MutableStateFlow(true), grace = 5.seconds, tooSlow = tooSlow) }
+        runCurrent()
+        assertEquals(false, swapper.playsSoundOnly)
+
+        tooSlow.value = true
+        runCurrent()
+        assertEquals(audioUri(1), player.uri, "without the grace period a hidden screen gets")
+        assertEquals(600_000, player.currentPosition)
+        assertEquals(true, swapper.playsSoundOnly)
+
+        tooSlow.value = false
+        runCurrent()
+        assertEquals(ladderUri(2), player.uri)
+        job.cancel()
+    }
+
+    @Test
+    fun onASlowLinkHidingAndReturningLeavesTheSoundAlone() = runTest {
+        player.playScreenItem()
+        val visible = MutableStateFlow(true)
+        val job = launch { swapper().follow(visible, grace = 5.seconds, tooSlow = MutableStateFlow(true)) }
+        runCurrent()
+        assertEquals(audioUri(1), player.uri)
+
+        visible.value = false
+        advanceTimeBy(6.seconds)
+        runCurrent()
+        visible.value = true
+        runCurrent()
+
+        assertEquals(audioUri(1), player.uri)
+        assertEquals(1, resolutions)
+        job.cancel()
+    }
+
+    @Test
+    fun aSlowLinkWithNoSoundToBeHadKeepsWhatPictureThereIs() = runTest {
+        player.playScreenItem()
+        ladderAvailable = false
+
+        swapper().onTooSlow()
+
+        assertEquals(LADDER_0, player.uri)
+        assertFalse(player.videoDisabled, "that would download as much, for no picture")
+    }
+
+    @Test
+    fun aSlowLinkLeavesTheCarsItemAlone() = runTest {
+        player.playScreenItem()
+        val swapper = swapper()
+        player.carPlays(mediaId = "event:9")
+
+        swapper.onTooSlow()
+
+        assertEquals(AUDIO_CAR, player.uri)
+        assertEquals(null, swapper.playsSoundOnly)
+    }
+
     /** Runs the coroutines due now and the player's posted callbacks, such as onEvents. */
     private fun TestScope.settle() {
         runCurrent()

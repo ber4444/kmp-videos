@@ -283,11 +283,12 @@ Use a secret gist raw URL *without* the revision hash, so editing the gist
 changes the list without a deploy.
 
 **When the next concerts are.** `/v1/concerts/upcoming` gives the start times still to
-come, and the app's Concerts page turns them into a note ("Next video available
-Sunday, December 27 at 2:30 PM") in the viewer's own time zone. `UpcomingConcerts`
-reads them from the pages at `CONCERT_CALENDAR_URLS`, once an hour. The app must not
-say where the dates come from, so the answer holds times only, and the addresses belong
-in `fly secrets` rather than in this public repository:
+come, and one that came less than half an hour ago, since its concert may be late. The
+app's Concerts page turns them into a note ("Next video available Sunday, December 27 at
+2:30 PM") in the viewer's own time zone. `UpcomingConcerts` reads them from the pages at
+`CONCERT_CALENDAR_URLS`, once an hour. The app must not say where the dates come from, so
+the answer holds times only, and the addresses belong in `fly secrets` rather than in this
+public repository:
 
 ```bash
 fly secrets set CONCERT_CALENDAR_URLS=https://site.example/calendar,https://site.example/ \
@@ -304,8 +305,11 @@ fly secrets set CONCERT_CALENDAR_URLS=https://site.example/calendar,https://site
   that drops to 0 has probably changed how it writes them.
 - Check the site's `robots.txt` before listing an address. Calendars often have JSON and
   iCal versions that it asks programs to leave alone.
-- A date is a promise that somebody still has to keep: the concert itself appears only
-  once it is on the list at `CONCERTS_MANIFEST_URL`.
+- The concert itself comes from the list at `CONCERTS_MANIFEST_URL`. Concerts are always
+  published at the same addresses, so the list keeps them all, and an address is left out
+  only while it answers `404`. The list is read every 5 minutes, so a concert can appear
+  that much after its stream opens. From 10 minutes before a start time to half an hour
+  after it, the Concerts page asks again every minute until one is live.
 
 **Cost.** Concert video is served through this machine, so Fly bills its egress:
 roughly 1 GB per viewer-hour at the top rendition. Segments are buffered whole

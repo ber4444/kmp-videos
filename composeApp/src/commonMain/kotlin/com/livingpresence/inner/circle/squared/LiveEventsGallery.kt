@@ -67,10 +67,15 @@ internal fun LiveEventsGallery(
     onPlayEvent: (EventInfo) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Per-event download state; when non-null the tile shows a download affordance. */
+    /**
+     * The downloads there are, by their own numbers; when non-null the tiles show a
+     * download affordance. A tile finds its own by [downloadOf].
+     */
     downloadStates: Map<Int, EventDownloadState>? = null,
     onDownload: ((EventInfo) -> Unit)? = null,
     onRemoveDownload: ((Int) -> Unit)? = null,
+    /** [events] are the downloads themselves, shown because the feed has nothing. */
+    areDownloads: Boolean = false,
     /** When there will be more to watch: above the tiles, or under the empty state's text. */
     upcoming: UpcomingNote? = null,
     /** The error state's button, for an error a retry would not clear. */
@@ -107,6 +112,7 @@ internal fun LiveEventsGallery(
                     downloadStates = downloadStates,
                     onDownload = onDownload,
                     onRemoveDownload = onRemoveDownload,
+                    areDownloads = areDownloads,
                     upcoming = upcoming,
                 )
             }
@@ -137,6 +143,7 @@ private fun EventFeed(
     downloadStates: Map<Int, EventDownloadState>?,
     onDownload: ((EventInfo) -> Unit)?,
     onRemoveDownload: ((Int) -> Unit)?,
+    areDownloads: Boolean,
     upcoming: UpcomingNote?,
 ) {
     // Inset as *content* padding rather than as a modifier: the grid then fills
@@ -183,9 +190,10 @@ private fun EventFeed(
             LiveEventTile(
                 event = event,
                 onPlayEvent = onPlayEvent,
-                downloadState = downloadStates?.get(event.eventNumber),
+                downloadState = downloadStates?.values?.downloadOf(event),
                 onDownload = onDownload,
                 onRemoveDownload = onRemoveDownload,
+                isDownload = areDownloads,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -232,6 +240,7 @@ private fun LiveEventTile(
     downloadState: EventDownloadState? = null,
     onDownload: ((EventInfo) -> Unit)? = null,
     onRemoveDownload: ((Int) -> Unit)? = null,
+    isDownload: Boolean = false,
 ) {
     val tileShape = RoundedCornerShape(12.dp)
     Surface(
@@ -249,8 +258,8 @@ private fun LiveEventTile(
                 contentAlignment = Alignment.Center,
             ) {
                 LiveEventThumbnail(
-                    eventNumber = event.eventNumber,
-                    streamUrl = event.streamUrl,
+                    event = event,
+                    mayCapture = !isDownload,
                     contentDescription = "${event.title} thumbnail",
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -290,7 +299,7 @@ private fun LiveEventTile(
                         state = downloadState,
                         title = event.title,
                         onDownload = { onDownload(event) },
-                        onRemove = { onRemoveDownload?.invoke(event.eventNumber) },
+                        onRemove = { downloadState?.let { onRemoveDownload?.invoke(it.eventNumber) } },
                     )
                 }
             }
@@ -318,6 +327,7 @@ private fun LiveBadge(modifier: Modifier = Modifier) {
 @Composable
 private fun GalleryErrorState(error: String, actionLabel: String, onAction: () -> Unit) {
     Column(
+        modifier = Modifier.padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -325,6 +335,7 @@ private fun GalleryErrorState(error: String, actionLabel: String, onAction: () -
             text = "Error: $error",
             color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
         )
         Button(onClick = onAction) {
             Text(actionLabel)

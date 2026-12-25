@@ -101,9 +101,8 @@ changes it, and *App release* plans the version on a pull request that changes i
 
 The user-visible version name comes from the release tags. *App release* takes the newest
 `vMAJOR.MINOR.PATCH` tag and bumps its minor part (`tools/release/app_version.py`; *Run workflow*
-offers `patch` and `major` too). Before the first tag it starts from `8.1.4`, the version Google Play
-had, so the first tagged release is `8.2.0` on both stores (the App Store's `1.3` is left behind, and
-from then on both stores show the same version). The version reaches:
+offers `patch` and `major` too). Before the first tag it starts from `1.4.0`, the version both stores
+had (#254 set Android and iOS to 1.4), so the first tagged release is `1.5.0` on both stores. The version reaches:
 
 - **Android** `versionName`, through `-PappVersionName` (local default `appVersionName` in
   `gradle.properties`).
@@ -118,7 +117,7 @@ holds and ships that plus one: Android through `-PversionCode=` (the value in
 Once at least one store accepted its upload, *App release* tags the commit `v<version>` and publishes
 a [GitHub release](https://github.com/ber4444/kmp-videos/releases) with a row per store (build number
 and result) and GitHub's generated notes since the previous release. If both uploads fail, nothing is
-tagged and the next run retries the same version name. Local builds report `8.1.4` from
+tagged and the next run retries the same version name. Local builds report `1.4` from
 `gradle.properties` and `project.yml`; neither is bumped by hand.
 
 ### One-time setup

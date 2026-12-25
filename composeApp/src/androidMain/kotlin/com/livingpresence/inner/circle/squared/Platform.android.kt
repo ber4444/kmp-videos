@@ -175,13 +175,13 @@ internal actual fun PlatformPlayerScreen(
     var resolvedToken by remember(url) { mutableIntStateOf(0) }
 
     LaunchedEffect(url, reloadToken) {
-        val resolved = eventNumber
-            ?.let { event ->
-                runCatchingNonCancellation {
-                    mediaSourceBuilder.resolveForEvent(event, ladderResolver, fallbackUrl = url)
-                }.getOrNull()
+        val resolved = runCatchingNonCancellation {
+            if (eventNumber != null) {
+                mediaSourceBuilder.resolveForEvent(eventNumber, ladderResolver, fallbackUrl = url)
+            } else {
+                mediaSourceBuilder.resolvePlain(url)
             }
-            ?: LadderMediaSourceBuilder.ItemResult(url, renditions = null)
+        }.getOrElse { LadderMediaSourceBuilder.ItemResult(url, renditions = null) }
         itemResult = resolved
         resolvedToken = reloadToken
     }
@@ -307,6 +307,13 @@ private fun ExoPlayerScreen(
     // back to a time-only bubble if no frame is ready yet — scrubbing never
     // blocks on the network.
     val engine = LocalPreviewFrameEngine.current
+    val entry = remember(url) { PublishedFeed.findByStreamUrl(url) }
+    val pictureKey = remember(url) {
+        pictureKey(url, entry?.recordingMs ?: RecordingTag.lengthIn(url), System.currentTimeMillis())
+    }
+    // A download opened from the offline gallery has no entry, and by now its address may
+    // show another concert.
+    val mayCapturePreviews = entry != null || resolvedMediaItemUri != url
     var scrubBitmap by remember { mutableStateOf<Bitmap?>(null) }
     // Thumb center x in root-window pixels, plus the bottom-controls box's root
     // origin/width, so the preview bubble can track the thumb horizontally.
@@ -354,14 +361,15 @@ private fun ExoPlayerScreen(
             return@LaunchedEffect
         }
         // Show any already-cached frame for this position instantly (free).
-        scrubBitmap = engine?.cachedScrubBitmap(eventNumber, scrubBucketMs)
+        scrubBitmap = engine?.cachedScrubBitmap(pictureKey, scrubBucketMs)
+        if (!mayCapturePreviews) return@LaunchedEffect
         // Debounce so we don't seek on every pixel of drag (plan.md: ~200 ms).
         delay(SCRUB_DEBOUNCE_MS)
         // Capture the target we requested so a late frame after the drag moves
         // on is dropped rather than flashing a stale position.
         val requestedPosition = scrubBucketMs
         val frame = engine?.requestScrubFrame(
-            eventNumber = eventNumber,
+            pictureKey = pictureKey,
             streamUrl = url,
             positionMs = requestedPosition,
             width = with(density) { ScrubPreviewWidth.roundToPx() },
@@ -406,7 +414,8 @@ private fun ExoPlayerScreen(
 
     val playbackError = rememberErrorState(player).error
     val linkLost by LostLink.isLost.collectAsState()
-    val linkNotice = state.linkNotice(linkLost = linkLost, hasFailed = playbackError != null)
+    val soundOnly by SlowLinkSound.isOnly.collectAsState()
+    val linkNotice = state.linkNotice(linkLost = linkLost, soundOnly = soundOnly, hasFailed = playbackError != null)
 
     // From the controls' button and from the behind-live label alike.
     val jumpToLive: () -> Unit = {
@@ -519,7 +528,7 @@ private fun ExoPlayerScreen(
                             }
                         }
                     }
-                    if (!state.firstFrameRendered && playbackError == null) {
+                    if (!state.firstFrameRendered && !soundOnly && playbackError == null) {
                         CircularProgressIndicator(color = Color.White)
                     }
                     SlowConnectionNotice(linkNotice)
@@ -652,7 +661,7 @@ private fun ExoPlayerScreen(
                 }
 
                 // Buffering spinner while the first frame hasn't rendered.
-                if (!state.firstFrameRendered && playbackError == null) {
+                if (!state.firstFrameRendered && !soundOnly && playbackError == null) {
                     CircularProgressIndicator(
                         modifier = Modifier.align(Alignment.Center),
                         color = Color.White,

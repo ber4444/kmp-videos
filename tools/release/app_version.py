@@ -12,8 +12,8 @@ Reads tag names on stdin, one per line, either bare (v1.2.0) or as `git ls-remot
     git ls-remote --tags --refs origin 'refs/tags/v*' | tools/release/app_version.py next --bump minor
 
 `current` prints the newest release version, `next` the one after it. With no release tag yet,
-both start from --default: 8.1.4, the version name Google Play had before tagging began (the App
-Store had 1.3), so the first tagged release is 8.2.0 on both stores. `previous` prints the newest
+both start from --default: 1.4.0, the version both stores had before tagging began (#254 set
+Android and iOS to 1.4), so the first tagged release is 1.5.0 on both stores. `previous` prints the newest
 release version, or nothing when there is no release tag yet.
 """
 import argparse
@@ -68,7 +68,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("current", "next", "previous"))
     parser.add_argument("--bump", choices=PARTS, default="minor")
-    parser.add_argument("--default", default="8.1.4", help="version before the first release tag")
+    parser.add_argument("--default", default="1.4.0", help="version before the first release tag")
     args = parser.parse_args(argv)
     lines = sys.stdin.read().splitlines()
     if args.command == "previous":

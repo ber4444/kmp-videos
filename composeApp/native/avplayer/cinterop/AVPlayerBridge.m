@@ -290,6 +290,15 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     };
 }
 
++ (void)loadDurationOfFile:(NSURL *)file completion:(void (^)(NSTimeInterval seconds))completion {
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:file options:nil];
+    [asset loadValuesAsynchronouslyForKeys:@[ @"duration" ] completionHandler:^{
+        BOOL loaded = [asset statusOfValueForKey:@"duration" error:nil] == AVKeyValueStatusLoaded;
+        NSTimeInterval seconds = loaded ? CMTimeGetSeconds(asset.duration) : NAN;
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(seconds); });
+    }];
+}
+
 + (BOOL)decodeAudioSegment:(NSData *)data callback:(AudioSegmentCallback)callback {
     if (data.length == 0 || callback == nil) return NO;
 

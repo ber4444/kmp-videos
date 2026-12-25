@@ -1,6 +1,7 @@
 package com.livingpresence.inner.circle.squared
 
 import androidx.media3.common.Player
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -8,6 +9,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 /**
  * What the player screen plays and whether it can be seen, for the whole process.
@@ -58,30 +61,46 @@ internal object PlayerScreenStream {
  * while the screen is hidden, the ladder again when it is seen. Suspends until cancelled.
  * Call it on the player's thread.
  *
+ * With [link], a seen screen drops to the audio too while the link is too slow for any
+ * picture ([SoundOnlyFallback]).
+ *
  * @param resolve resolves a feed entry's URL again, as the player screen does.
  */
 internal suspend fun Player.followPlayerScreen(
     screen: Flow<PlayerScreenStream.State?>,
     inCar: Flow<Boolean>,
+    link: LinkGauge? = null,
     resolve: suspend (sourceUrl: String) -> LadderMediaSourceBuilder.ItemResult,
 ) {
     screen.map { it?.stream }.distinctUntilChanged().collectLatest { stream ->
         if (stream == null) return@collectLatest
-        BackgroundAudioSwapper(
+        val resolveLadder = suspend {
+            // Cancellation is let through, so a swap that is called off mid-probe ends
+            // there. Any other failure means no ladder, which the swapper falls back from.
+            runCatchingNonCancellation { resolve(stream.sourceUrl) }
+                .getOrElse { LadderMediaSourceBuilder.ItemResult(stream.sourceUrl, renditions = null) }
+        }
+        val swapper = BackgroundAudioSwapper(
             player = this,
             initial = stream.result,
             itemFor = { uri -> playbackMediaItem(uri = uri, sourceUrl = stream.sourceUrl) },
-            resolveLadder = {
-                // Cancellation is let through, so a swap that is called off mid-probe ends
-                // there. Any other failure means no ladder, which the swapper falls back from.
-                runCatchingNonCancellation { resolve(stream.sourceUrl) }
-                    .getOrElse { LadderMediaSourceBuilder.ItemResult(stream.sourceUrl, renditions = null) }
-            },
-        ).follow(
-            screenSeen(
+            resolveLadder = resolveLadder,
+        )
+        coroutineScope {
+            val seen = screenSeen(
                 started = screen.map { it != null && it.stream === stream && it.seen },
                 inCar = inCar,
-            ),
-        )
+            ).stateIn(this)
+            val tooSlow = MutableStateFlow(false)
+            // Only a ladder with sound of its own has something to fall back to.
+            val lowestVideoTier = stream.result.renditions?.lowestVideoTier
+            if (link != null && lowestVideoTier != null && stream.result.audioOnlyUri() != null) {
+                launch {
+                    SoundOnlyFallback(lowestVideoTier.bandwidthBitsPerSecond)
+                        .follow(this@followPlayerScreen, swapper, seen, tooSlow, link, resolveLadder)
+                }
+            }
+            swapper.follow(seen, tooSlow = tooSlow)
+        }
     }
 }

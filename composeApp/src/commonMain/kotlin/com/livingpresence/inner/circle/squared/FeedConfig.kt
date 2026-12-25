@@ -23,8 +23,8 @@ internal object FeedConfig {
     val upcomingConcertsUrl: String
         get() = TranscriptionSecrets.sonioxTokenEndpoint.trimEnd('/') + "/v1/concerts/upcoming"
 
-    // Downloads and thumbnails are keyed by event number on every platform.
-    // Keep public concerts separate from members' manifest extras (10_000+).
+    // Downloads are kept under an event number on every platform, and it says whose
+    // they are. Keep public concerts separate from members' manifest extras (10_000+).
     const val CONCERT_EVENT_NUMBER_BASE: Int = 1_000_000
 
     /**

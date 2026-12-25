@@ -12,6 +12,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import io.ktor.client.HttpClient
@@ -19,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -45,6 +47,9 @@ internal class PlaybackService : MediaLibraryService() {
     /** Browse loads and media-ID resolution for the car; cancelled with the service. */
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var httpClient: HttpClient? = null
+
+    /** Where the download controller learns what this plays. */
+    private var nowInPlayer: MutableStateFlow<String?>? = null
 
     /**
      * Builds a [androidx.media3.datasource.DataSource.Factory] that prefers the
@@ -88,6 +93,8 @@ internal class PlaybackService : MediaLibraryService() {
         )
         // A lost connection doesn't end playback: the player waits for it to come back.
         val lostLinkPolicy = LostLinkPolicy()
+        // The one the player would take by itself, named because the sound-only fallback reads it.
+        val bandwidthMeter = DefaultBandwidthMeter.getSingletonInstance(this)
         val player = ExoPlayer.Builder(this)
             // A custom RenderersFactory taps decoded PCM (via a TeeAudioProcessor)
             // without touching playback, and leaves the built-in text renderer
@@ -99,6 +106,7 @@ internal class PlaybackService : MediaLibraryService() {
                 TranscriptionRenderersFactory(this, CaptionAudioRouter.get().asPcmTapSink()),
             )
             .setTrackSelector(trackSelector)
+            .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(MemoryGovernor.adaptiveLoadControl(this))
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -136,6 +144,10 @@ internal class PlaybackService : MediaLibraryService() {
 
         val client = createHttpClient().also { httpClient = it }
         val lastPlayed = LastPlayedStore.create(this)
+        // Created here too, not only by the gallery: a car that starts the app has no gallery,
+        // and the concerts it loads may show that a download is out of date.
+        nowInPlayer = runCatching { AndroidDownloadController.get(this) }.getOrNull()?.playing
+            ?.also(player::reportUriTo)
         // Remember the feed entry or download that is playing, whoever started it, so the
         // car's play button can bring it back after the playlist is gone.
         player.addListener(
@@ -195,10 +207,20 @@ internal class PlaybackService : MediaLibraryService() {
             player.followCarConnection(CarProjection.connected, callback::onCarConnected)
         }
 
-        // While the player screen can't be seen, play only the audio. Here rather than in the
-        // screen, whose activity may be destroyed as soon as it is hidden.
+        // While the player screen can't be seen, or the link can't carry a picture, play only the
+        // audio. Here rather than in the screen, whose activity may be destroyed as soon as it
+        // is hidden.
         serviceScope.launch {
-            player.followPlayerScreen(PlayerScreenStream.state, CarProjection.connected, itemResolver::resolveLadder)
+            player.followPlayerScreen(
+                screen = PlayerScreenStream.state,
+                inCar = CarProjection.connected,
+                link = LinkGauge(
+                    estimate = bandwidthMeter::getBitrateEstimate,
+                    // Off the main thread: it reads a whole playlist, a long one for a long event.
+                    measure = { chunklist -> withContext(Dispatchers.IO) { client.measureLink(chunklist) } },
+                ),
+                resolve = itemResolver::resolveLadder,
+            )
         }
 
         // Does nothing unless the build was made with -PplaybackMeter=true.
@@ -220,6 +242,7 @@ internal class PlaybackService : MediaLibraryService() {
             release()
         }
         session = null
+        nowInPlayer?.value = null
         serviceScope.cancel()
         httpClient?.close()
         httpClient = null
