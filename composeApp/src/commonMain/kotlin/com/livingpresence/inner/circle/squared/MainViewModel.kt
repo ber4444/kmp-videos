@@ -70,6 +70,26 @@ internal class MainViewModel(
         loadVideos()
     }
 
+    /**
+     * Loads the concerts again without anyone having asked: no spinner, and a failure
+     * leaves everything as it was. For the member feed it does nothing.
+     */
+    fun lookForNewConcerts() {
+        val state = _uiState.value
+        if (state.feedSource != FeedSource.CONCERTS || state.isLoadingVideos) return
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            val events = try {
+                videoRepository.loadEvents(forceRefresh = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
+            showEvents(events)
+        }
+    }
+
     fun playVideo(event: EventInfo) {
         _uiState.update { it.copy(isGalleryVisible = false, selectedEvent = event) }
     }
@@ -135,16 +155,7 @@ internal class MainViewModel(
             // caches (event probes, and the extras manifest's day-long TTL), or
             // it redraws the same list it already had.
             runCatching { videoRepository.loadEvents(forceRefresh) }
-                .onSuccess { events ->
-                    PublishedFeed.publish(events)
-                    _uiState.update {
-                        it.copy(
-                            availableEvents = events,
-                            isLoadingVideos = false,
-                            videoLoadError = null,
-                        )
-                    }
-                }
+                .onSuccess(::showEvents)
                 .onFailure { error ->
                     // A cancellation is this method superseding itself; the load
                     // that replaced it owns the state from here.
@@ -164,6 +175,13 @@ internal class MainViewModel(
                         )
                     }
                 }
+        }
+    }
+
+    private fun showEvents(events: List<EventInfo>) {
+        PublishedFeed.publish(events)
+        _uiState.update {
+            it.copy(availableEvents = events, isLoadingVideos = false, videoLoadError = null)
         }
     }
 }

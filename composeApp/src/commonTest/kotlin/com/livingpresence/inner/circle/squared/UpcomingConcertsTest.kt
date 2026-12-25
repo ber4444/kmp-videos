@@ -9,7 +9,9 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
@@ -27,7 +29,8 @@ class UpcomingConcertsTest {
         JAN_3 to ViewerTime(month = 1, day = 3, dayOfWeek = 7, hour = 17, minute = 5),
     )
 
-    private fun note(vararg dates: Instant, now: Instant = NOW) = upcomingNote(dates.toList(), now, california::getValue)
+    private fun note(vararg dates: Instant, now: Instant = NOW, isLive: Boolean = false) =
+        upcomingNote(dates.toList(), now, isLive, california::getValue)
 
     private val endpointBefore = TranscriptionSecrets.sonioxTokenEndpoint
 
@@ -52,11 +55,47 @@ class UpcomingConcertsTest {
         assertEquals(UpcomingNote("Next video available Sunday, December 27 at 2:30 PM", later = null), note(DEC_27))
     }
 
+    /** Skipping ahead to January would say there is no concert just as it begins. */
     @Test
-    fun aDateIsGoneOnceItsTimeComes() {
-        assertEquals("Next video available Saturday, January 2 at 5:00 PM", note(DEC_27, JAN_2, now = DEC_27)?.next)
-        assertNull(note(DEC_27, now = DEC_27))
+    fun aConcertWhoseTimeHasComeIsStartingUntilItIsLive() {
+        val starting = UpcomingNote(
+            next = "Next video starting any moment now",
+            later = "Then Saturday, January 2 at 5:00 PM",
+        )
+        assertEquals(starting, note(DEC_27, JAN_2, now = DEC_27))
+        assertEquals(starting, note(DEC_27, JAN_2, now = DEC_27 + 29.minutes))
+        assertEquals(starting.copy(later = null), note(DEC_27, now = DEC_27))
+
+        assertEquals(
+            UpcomingNote("Next video available Saturday, January 2 at 5:00 PM", later = null),
+            note(DEC_27, JAN_2, now = DEC_27, isLive = true),
+        )
+    }
+
+    @Test
+    fun aConcertThatNeverCameIsGivenUpAfterHalfAnHour() {
+        val now = DEC_27 + 30.minutes
+        assertEquals("Next video available Saturday, January 2 at 5:00 PM", note(DEC_27, JAN_2, now = now)?.next)
+        assertNull(note(DEC_27, now = now))
         assertNull(note())
+    }
+
+    /** The stream opens ahead of time: what is live is that concert, not something before it. */
+    @Test
+    fun aConcertThatIsLiveEarlyIsNoLongerTheNextOne() {
+        val now = DEC_27 - 5.minutes
+        assertEquals("Next video available Sunday, December 27 at 2:30 PM", note(DEC_27, JAN_2, now = now)?.next)
+        assertEquals(
+            "Next video available Saturday, January 2 at 5:00 PM",
+            note(DEC_27, JAN_2, now = now, isLive = true)?.next,
+        )
+    }
+
+    @Test
+    fun aConcertIsDueFromTenMinutesBeforeItsTimeToHalfAnHourAfter() {
+        val dates = listOf(DEC_27, JAN_2)
+        listOf(DEC_27 - 10.minutes, DEC_27, DEC_27 + 29.minutes, JAN_2).forEach { assertTrue(isConcertDue(dates, it), "$it") }
+        listOf(NOW, DEC_27 - 11.minutes, DEC_27 + 30.minutes, JAN_3).forEach { assertFalse(isConcertDue(dates, it), "$it") }
     }
 
     @Test
@@ -64,14 +103,14 @@ class UpcomingConcertsTest {
         val season = List(10) { DEC_27 + it.days }
         val asked = mutableListOf<Instant>()
 
-        upcomingNote(season, NOW) { asked += it; california.getValue(DEC_27) }
+        upcomingNote(season, NOW, isLive = false) { asked += it; california.getValue(DEC_27) }
 
         assertEquals(season.take(3), asked)
     }
 
     @Test
     fun midnightAndNoonReadAsTwelve() {
-        fun at(hour: Int) = upcomingNote(listOf(DEC_27), NOW) { ViewerTime(12, 27, 7, hour, 0) }?.next
+        fun at(hour: Int) = upcomingNote(listOf(DEC_27), NOW, isLive = false) { ViewerTime(12, 27, 7, hour, 0) }?.next
         assertEquals("Next video available Sunday, December 27 at 12:00 AM", at(0))
         assertEquals("Next video available Sunday, December 27 at 12:00 PM", at(12))
         assertEquals("Next video available Sunday, December 27 at 11:00 PM", at(23))
