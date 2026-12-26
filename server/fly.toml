@@ -39,10 +39,14 @@ primary_region = 'lax'
 [http_service]
   internal_port = 8080
   force_https = true
-  auto_stop_machines = 'stop'
+  # Suspend keeps the running JVM's memory, so a wake skips the 4 seconds that Fly's logs
+  # show from machine start to the first response (2026-12-25). A stopped and a suspended
+  # machine cost the same. Fly can drop the saved memory, and always does on a deploy, and
+  # the next wake is then a cold start.
+  auto_stop_machines = 'suspend'
   auto_start_machines = true
-  # Zero is the honest setting for this workload: a cold start costs about a
-  # second before the first caption, and captions already tolerate a reconnect.
+  # Zero is the honest setting for this workload: traffic is light, and captions
+  # already tolerate a reconnect.
   min_machines_running = 0
 
   [[http_service.checks]]
