@@ -124,6 +124,11 @@ iOS signing is automatic: the workflow calls `app-store-connect fetch-signing-fi
 ./gradlew wasmJsBrowserDistribution   # serve composeApp/build/dist/wasmJs/productionExecutable/
 ```
 
+[`fly-deploy.yml`](../.github/workflows/fly-deploy.yml) deploys the web app and the token server to
+Fly.io every Monday at 06:23 UTC (Sunday 22:23 in California), or from the Actions tab with *Run
+workflow*. The two tokens and the variable it needs are listed at the top of the file. By hand, it's
+`tools/deploy_web.sh` and `fly deploy --config server/fly.toml`.
+
 ## CI and published pages
 
 [`build.yml`](../.github/workflows/build.yml) builds Android and wasm, runs the unit tests,
