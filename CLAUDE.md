@@ -18,7 +18,7 @@ working summary. When the two disagree, the code wins — fix whichever doc is s
 | `iosApp/` | SwiftUI host, generated from `iosApp/project.yml` by `xcodegen`; it links a *prebuilt* `ComposeApp.framework` |
 | `eval/` | Python caption-provider eval harness (own venv, own gitignored `.env`) |
 | `e2e/` | Playwright smoke test that the wasm production build renders something |
-| `web/`, `tools/deploy_web.sh` | Static Caddy host for the wasm build on Fly.io (`apollo-videos-web`); the script builds `wasmJsBrowserDistribution` and runs `flyctl deploy` |
+| `web/`, `tools/deploy_web.sh` | Static Caddy host for the wasm build on Fly.io (`apollo-videos-web`); the script builds `wasmJsBrowserDistribution` and runs `flyctl deploy`. `fly-deploy.yml` runs it weekly, and deploys `:server` too |
 
 Package root: `com.livingpresence.inner.circle.squared`. There's no DI framework:
 wiring is by constructor (`rememberMainViewModel()` in `App.kt`).

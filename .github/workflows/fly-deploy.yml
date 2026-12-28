@@ -1,0 +1,140 @@
+name: Deploy to Fly.io
+
+# Deploys the two things on Fly.io, which the weekly store builds don't cover:
+#   server — server/Dockerfile → apollo-videos-tokens, as `fly deploy --config server/fly.toml`.
+#   web    — the production wasm bundle → apollo-videos-web, with tools/deploy_web.sh.
+#
+# Weekly, or from Actions → Deploy to Fly.io → Run workflow, where either can be left out.
+#
+# One-time setup, one deploy token per app so neither can touch the other:
+#   fly tokens create deploy --app apollo-videos-tokens | gh secret set FLY_SERVER_API_TOKEN
+#   fly tokens create deploy --app apollo-videos-web    | gh secret set FLY_WEB_API_TOKEN
+#   gh variable set DISCORD_CLIENT_ID --body "<the Discord application's client id>"
+# SONIOX_TOKEN_URL is an optional variable. The server's own secrets stay in `fly secrets`.
+on:
+  schedule:
+    # Monday 06:23 UTC (Sunday 22:23 in California). Off the hour, as GitHub delays and
+    # drops runs scheduled at the top of it.
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      server:
+        description: Deploy the token server
+        type: boolean
+        default: true
+      web:
+        description: Deploy the web app
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Token server
+    # Only main ships: a run started by hand can pick any branch.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: server
+      url: https://apollo-videos-tokens.fly.dev/health
+    concurrency:
+      group: fly-deploy-server
+      cancel-in-progress: false
+
+    steps:
+      - name: Check that the deploy token is set
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_SERVER_API_TOKEN }}
+        run: |
+          if [ -z "$FLY_API_TOKEN" ]; then
+            echo "::error::The FLY_SERVER_API_TOKEN secret is not set. See the top of fly-deploy.yml."
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@v1
+
+      # Fails, and leaves the old release serving, if the new one doesn't pass /health.
+      - name: Deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_SERVER_API_TOKEN }}
+        run: flyctl deploy . --config server/fly.toml --remote-only
+
+      - name: Check that the live server answers
+        run: curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 30 https://apollo-videos-tokens.fly.dev/health
+
+  web:
+    name: Web app
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: web
+      url: https://apollo-videos-web.fly.dev
+    concurrency:
+      group: fly-deploy-web
+      cancel-in-progress: false
+
+    steps:
+      # Without DISCORD_CLIENT_ID the build succeeds with the Apollo sign-in disabled.
+      - name: Check that the deploy token and client id are set
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_WEB_API_TOKEN }}
+          DISCORD_CLIENT_ID: ${{ vars.DISCORD_CLIENT_ID }}
+        run: |
+          if [ -z "$FLY_API_TOKEN" ] || [ -z "$DISCORD_CLIENT_ID" ]; then
+            echo "::error::The FLY_WEB_API_TOKEN secret or the DISCORD_CLIENT_ID variable is not set. See the top of fly-deploy.yml."
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Write secrets.properties
+        env:
+          DISCORD_CLIENT_ID: ${{ vars.DISCORD_CLIENT_ID }}
+          SONIOX_TOKEN_URL: ${{ vars.SONIOX_TOKEN_URL }}
+        run: |
+          {
+            echo "SONIOX_TOKEN_URL=$SONIOX_TOKEN_URL"
+            echo "DISCORD_CLIENT_ID=$DISCORD_CLIENT_ID"
+          } > secrets.properties
+
+      - name: Build the production bundle
+        run: bash .github/scripts/gradle-ci.sh wasmJsBrowserDistribution
+
+      - name: Set up flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@v1
+
+      - name: Deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_WEB_API_TOKEN }}
+        run: tools/deploy_web.sh --no-build
+
+      # composeApp.js names the content-hashed .wasm files, so a match means this build is live.
+      - name: Check that the live site serves this build
+        run: |
+          built=composeApp/build/dist/wasmJs/productionExecutable/composeApp.js
+          for _ in 1 2 3 4 5 6; do
+            if curl -fsS --max-time 30 https://apollo-videos-web.fly.dev/composeApp.js -o /tmp/live.js && cmp -s /tmp/live.js "$built"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::The live composeApp.js is not the one that was just deployed."
+          exit 1
