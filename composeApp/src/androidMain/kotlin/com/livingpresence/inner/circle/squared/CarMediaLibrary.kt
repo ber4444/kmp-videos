@@ -1,6 +1,5 @@
 package com.livingpresence.inner.circle.squared
 
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -63,6 +62,9 @@ internal object CarMediaIds {
     const val ROOT: String = "root"
     const val FEED: String = "feed"
     const val DOWNLOADS: String = "downloads"
+
+    /** The row an empty feed has instead of events. See [toCarItem]. */
+    const val NOTE: String = "note"
     private const val EVENT_PREFIX = "event:"
     private const val DOWNLOAD_PREFIX = "download:"
 
@@ -120,42 +122,31 @@ internal class CarDownloads(
     suspend fun find(eventNumber: Int): EventInfo? = events().firstOrNull { it.eventNumber == eventNumber }
 }
 
-/** The label of the button under [CAR_NOTHING_TO_LIST_MESSAGE], which opens the app on the phone. */
-internal const val CAR_OPEN_APP_LABEL: String = "Open on phone"
-
 /**
- * Why the car has nothing to list, said in place of Android Auto's bare "No items".
+ * Why the car has nothing to list, as a row in the Feed tab: when the next concert is, if that
+ * is known, and that signing in on the phone fills the feed ([CarCatalog.nothingToList]).
  *
- * [CarCatalog.events] comes back empty only when the gallery has published nothing and
- * there are no public concerts: a cold start signed out, say. Only signing in on the
- * phone can fill the feed then, so the car says so. It is the root's answer, and only
- * when the car has nothing else either (see `CarLibraryCallback.rootRows`). Otherwise
- * the root lists the Feed folder, empty or not, and the Downloads folder beside it when
- * there are downloads, which play with no sign-in.
+ * A row, not an error. Android Auto draws an error's message only if the session already
+ * reads STATE_ERROR when it opens the app. Opened from the car's app list before Android Auto
+ * had loaded it, the message came too late: on the DHU (Android Auto 18.2) the car said a bare
+ * "No items" and kept to it, even when told to load again. A fatal error, the only kind it
+ * draws, also takes the session's controls away.
  *
- * The code is [SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED] because a legacy browser
- * like Android Auto gets no error code with a list. Media3 copies this code (and only it
- * and parental control) into the platform session's PlaybackState. Android Auto draws the
- * message only when that state is STATE_ERROR: on the DHU (Android Auto 18.1) a non-fatal
- * copy left the car at "No items", for a tab and for the root alike. So [PlaybackService]
- * replicates library errors as fatal, which shows the message full screen but also leaves
- * the session with no actions until it clears. Media3 clears it on the browser's next
- * successful load, which [CarLibraryCallback.notifyChanges] sets off by telling the car to
- * reload the root when the gallery publishes. The feed change and the player loading an
- * item clear it too.
- *
- * With [openApp], the error carries a resolution action: a button that opens the app on
- * the phone. Android Auto 18.1 did not draw it on the DHU, parked or not. It is there for
- * a host that does, and it opens on the phone, never on the car's screen.
+ * Android Auto lets a driver tap any row, playable or not, and opens it as a folder. So the
+ * row has a page: the feed's own rows, which are this one again until there is an event.
  */
-internal fun nothingToListError(openApp: PendingIntent?): SessionError {
-    val extras = Bundle()
-    if (openApp != null) {
-        extras.putString(MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT, CAR_OPEN_APP_LABEL)
-        extras.putParcelable(MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_INTENT_COMPAT, openApp)
-    }
-    return SessionError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, CAR_NOTHING_TO_LIST_MESSAGE, extras)
-}
+internal fun CarNote.toCarItem(): MediaItem = MediaItem.Builder()
+    .setMediaId(CarMediaIds.NOTE)
+    .setMediaMetadata(
+        MediaMetadata.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setIsBrowsable(true)
+            .setIsPlayable(false)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+            .build(),
+    )
+    .build()
 
 /** The browse root. Its children are folders, which Android Auto shows as tabs. */
 internal fun carRootItem(): MediaItem = carFolderItem(CarMediaIds.ROOT, APP_DISPLAY_NAME)
@@ -331,8 +322,6 @@ internal class CarLibraryCallback(
     private val downloads: CarDownloads,
     private val resolveItem: suspend (EventInfo) -> MediaItem,
     private val lastPlayed: LastPlayedStore,
-    /** Opens the app on the phone, from the car's empty-list message. See [nothingToListError]. */
-    private val openApp: PendingIntent? = null,
     private val stopCaptions: () -> Unit = { CaptionAudioRouter.get().disable() },
     private val carConnected: () -> Boolean = { CarProjection.connected.value },
 ) : MediaLibrarySession.Callback {
@@ -370,19 +359,18 @@ internal class CarLibraryCallback(
      * Tells each browser subscribed to a folder to fetch it again when what it lists
      * changes. Runs until cancelled.
      *
-     * - The feed folder and the root, whenever the [catalog] changes. Without this a car
-     *   keeps the list it loaded when it connected. On a cold start that is the public
-     *   concerts, or [nothingToListError] on the root when there are none, and signing in
-     *   on the phone would not reach the car until it reconnected. Each feed change also
-     *   clears that message from the platform session. A car still subscribed reloads and
-     *   gets it back if there is still nothing to list. One that disconnected while it
-     *   showed would otherwise leave it in the PlaybackState until a car next loaded a
-     *   list, for every other reader of that state to see.
+     * - The feed folder, and the page of the row it has when empty, whenever the [catalog]
+     *   changes. Without this a car keeps the list it loaded when it connected. On a cold
+     *   start that is the public concerts, or the [CarNote] when there are none, and signing
+     *   in on the phone would not reach the car until it reconnected.
      * - The Downloads folder, whenever a download completes or goes away, or a member
      *   signs in or out on the phone, which switches whose downloads it lists.
      * - The root, when the Downloads folder gains its first entry or loses its last,
      *   because the tab shows only with something in it. Not on every download change,
      *   so a car showing the list is not told its tabs changed when they didn't.
+     *
+     * It also has the [catalog] look for a concert that is due while a car is subscribed,
+     * which counts as a feed change once it is found.
      *
      * A browser can subscribe only through [onGetItem] (Media3's default [onSubscribe]
      * asks it), so untrusted apps are never subscribed. The [mayBrowse] check here keeps
@@ -392,11 +380,18 @@ internal class CarLibraryCallback(
     suspend fun notifyChanges(session: MediaLibrarySession): Unit = coroutineScope {
         launch {
             catalog.changes.collect {
-                session.clearReplicatedLibraryError()
                 session.notifySubscribers(CarMediaIds.FEED)
-                // The root too: with nothing else to offer, it is what carries the message.
-                session.notifySubscribers(CarMediaIds.ROOT)
+                session.notifySubscribers(CarMediaIds.NOTE)
             }
+        }
+        launch {
+            catalog.lookForDueConcerts(
+                mayLook = {
+                    !session.player.isPlaying &&
+                        listOf(CarMediaIds.ROOT, CarMediaIds.FEED)
+                            .any { session.getSubscribedControllers(it).any(::mayBrowse) }
+                },
+            )
         }
         launch {
             var listedDownloads = hasDownloads()
@@ -417,32 +412,13 @@ internal class CarLibraryCallback(
             .forEach { browser -> notifyChildrenChanged(browser, parentId, Int.MAX_VALUE, null) }
     }
 
-    /**
-     * The root's folders, or null when the car has nothing at all to offer, which
-     * [onGetChildren] answers with [nothingToListError].
-     *
-     * The root, not the Feed tab, carries that message because of when Android Auto looks.
-     * It draws the message full screen only if the session already reads STATE_ERROR when
-     * it opens the app. On the DHU, a Feed tab that failed after Android Auto drew it stayed
-     * "No items". With no root there are no tabs to draw, and the failure lands on the root
-     * load that Android Auto makes as it connects.
-     *
-     * The message is a fatal error: it covers the whole car screen and takes the session's
-     * controls away until it clears. So it is only for a car with nothing else: no
-     * Downloads tab, nothing loaded in the player ([nothingLoaded]) that the car or the
-     * phone would need to control, and an empty feed. A feed that fails to load keeps its
-     * tab, which shows the failure. With downloads, the folders come from the download
-     * index alone, so the Downloads tab is there whether or not the feed can load.
-     */
-    private suspend fun rootRows(nothingLoaded: Boolean): List<MediaItem>? {
-        val withDownloads = hasDownloads()
-        if (!withDownloads && nothingLoaded && feedLoadsEmpty()) return null
-        return listOfNotNull(carFeedFolder(), carDownloadsFolder().takeIf { withDownloads })
-    }
+    /** The root's folders. They need no network: the Feed tab says itself when it is empty. */
+    private suspend fun rootRows(): List<MediaItem> =
+        listOfNotNull(carFeedFolder(), carDownloadsFolder().takeIf { hasDownloads() })
 
-    /** Whether the feed loads with nothing in it. One that fails to load does not. */
-    private suspend fun feedLoadsEmpty(): Boolean =
-        runCatchingNonCancellation { catalog.events() }.getOrNull()?.isEmpty() ?: false
+    /** The feed's events, or the one row that says why there are none. */
+    private suspend fun feedRows(): List<MediaItem> =
+        catalog.events().map { it.toCarItem() }.ifEmpty { listOf(catalog.nothingToList().toCarItem()) }
 
     /** Whether the Downloads tab has anything in it. An unreadable index reads as no. */
     private suspend fun hasDownloads(): Boolean =
@@ -471,15 +447,12 @@ internal class CarLibraryCallback(
         if (!mayBrowse(browser)) {
             return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
         }
-        // Read on the session's thread, which the player belongs to, not from the load below.
-        val nothingLoaded = session.player.currentMediaItem == null
-        // Null when the car has nothing to offer, which it hears as nothingToListError.
-        val rows: suspend () -> List<MediaItem>? = when (parentId) {
+        val rows: suspend () -> List<MediaItem> = when (parentId) {
             CarMediaIds.ROOT -> {
-                { rootRows(nothingLoaded) }
+                { rootRows() }
             }
-            CarMediaIds.FEED -> {
-                { catalog.events().map { it.toCarItem() } }
+            CarMediaIds.FEED, CarMediaIds.NOTE -> {
+                { feedRows() }
             }
             CarMediaIds.DOWNLOADS -> {
                 { downloads.events().map { it.toCarDownloadItem() } }
@@ -489,12 +462,8 @@ internal class CarLibraryCallback(
         return scope.listenableFuture {
             runCatchingNonCancellation { rows() }.fold(
                 onSuccess = { items ->
-                    if (items == null) {
-                        LibraryResult.ofError(nothingToListError(openApp))
-                    } else {
-                        // A page past the end of a list is empty, which is not an error.
-                        LibraryResult.ofItemList(items.browsePage(page, pageSize), params)
-                    }
+                    // A page past the end of a list is empty, which is not an error.
+                    LibraryResult.ofItemList(items.browsePage(page, pageSize), params)
                 },
                 // The car shows its own "couldn't load" state for an error, where an
                 // empty list would claim there is nothing to listen to. A feed that can't
@@ -520,6 +489,9 @@ internal class CarLibraryCallback(
         val downloadNumber = CarMediaIds.downloadNumberOf(mediaId)
         val eventNumber = CarMediaIds.eventNumberOf(mediaId)
         val row: suspend () -> MediaItem? = when {
+            mediaId == CarMediaIds.NOTE -> {
+                { catalog.nothingToList().toCarItem() }
+            }
             downloadNumber != null -> {
                 { downloads.find(downloadNumber)?.toCarDownloadItem() }
             }

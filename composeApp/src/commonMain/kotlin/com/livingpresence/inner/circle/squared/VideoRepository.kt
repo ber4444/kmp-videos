@@ -7,9 +7,6 @@ import com.livingpresence.mediakit.InMemoryManifestStore
 import com.livingpresence.mediakit.ManifestStore
 import com.livingpresence.mediakit.MediaKitConfig
 import io.ktor.client.HttpClient
-import io.ktor.client.request.get
-import io.ktor.client.statement.bodyAsText
-import io.ktor.http.isSuccess
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
@@ -112,14 +109,7 @@ internal open class VideoRepository(
      * When the next concerts start, or null when that could not be read. Never throws:
      * the dates are a note beside the concerts, and must not cost anyone the concerts.
      */
-    open suspend fun loadUpcomingConcerts(): List<Instant>? = runCatching {
-        val response = httpClient.get(FeedConfig.upcomingConcertsUrl)
-        if (response.status.isSuccess()) {
-            json.decodeFromString<UpcomingConcertDates>(response.bodyAsText()).instants()
-        } else {
-            null
-        }
-    }.getOrNull()
+    open suspend fun loadUpcomingConcerts(): List<Instant>? = httpClient.loadUpcomingConcerts(json)
 
     /** Just the event numbers, for any call site that still needs them. */
     open suspend fun getAvailableVideos(): List<Int> = loadEvents().map { it.eventNumber }

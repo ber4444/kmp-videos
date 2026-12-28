@@ -9,8 +9,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
@@ -24,6 +29,18 @@ internal data class UpcomingConcertDates(val dates: List<String> = emptyList()) 
     /** The dates as instants. One that doesn't parse is left out rather than costing the rest. */
     fun instants(): List<Instant> = dates.mapNotNull(Instant::parseOrNull)
 }
+
+/** The dates `:server` gives, or null when they could not be read. For the gallery and the car alike. */
+internal suspend fun HttpClient.loadUpcomingConcerts(
+    json: Json = Json { ignoreUnknownKeys = true },
+): List<Instant>? = runCatching {
+    val response = get(FeedConfig.upcomingConcertsUrl)
+    if (response.status.isSuccess()) {
+        json.decodeFromString<UpcomingConcertDates>(response.bodyAsText()).instants()
+    } else {
+        null
+    }
+}.getOrNull()
 
 /** Clock and calendar where the viewer is. [month] counts from 1, and [dayOfWeek] from 1 for Monday. */
 internal data class ViewerTime(val month: Int, val day: Int, val dayOfWeek: Int, val hour: Int, val minute: Int)
