@@ -120,15 +120,16 @@ internal class CarDownloads(
     suspend fun find(eventNumber: Int): EventInfo? = events().firstOrNull { it.eventNumber == eventNumber }
 }
 
-/** The label of the button under [CAR_NOTHING_TO_LIST_MESSAGE], which opens the app on the phone. */
+/** The label of the button under [nothingToListError], which opens the app on the phone. */
 internal const val CAR_OPEN_APP_LABEL: String = "Open on phone"
 
 /**
  * Why the car has nothing to list, said in place of Android Auto's bare "No items".
  *
  * [CarCatalog.events] comes back empty only when the gallery has published nothing and
- * there are no public concerts: a cold start signed out, say. Only signing in on the
- * phone can fill the feed then, so the car says so. It is the root's answer, and only
+ * there are no public concerts: a cold start signed out, say. [message] then says when the
+ * next concert is, if that is known, and that signing in on the phone fills the feed
+ * ([CarCatalog.nothingToListMessage]). It is the root's answer, and only
  * when the car has nothing else either (see `CarLibraryCallback.rootRows`). Otherwise
  * the root lists the Feed folder, empty or not, and the Downloads folder beside it when
  * there are downloads, which play with no sign-in.
@@ -148,13 +149,13 @@ internal const val CAR_OPEN_APP_LABEL: String = "Open on phone"
  * the phone. Android Auto 18.1 did not draw it on the DHU, parked or not. It is there for
  * a host that does, and it opens on the phone, never on the car's screen.
  */
-internal fun nothingToListError(openApp: PendingIntent?): SessionError {
+internal fun nothingToListError(message: String, openApp: PendingIntent?): SessionError {
     val extras = Bundle()
     if (openApp != null) {
         extras.putString(MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT, CAR_OPEN_APP_LABEL)
         extras.putParcelable(MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_INTENT_COMPAT, openApp)
     }
-    return SessionError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, CAR_NOTHING_TO_LIST_MESSAGE, extras)
+    return SessionError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, message, extras)
 }
 
 /** The browse root. Its children are folders, which Android Auto shows as tabs. */
@@ -384,6 +385,9 @@ internal class CarLibraryCallback(
      *   because the tab shows only with something in it. Not on every download change,
      *   so a car showing the list is not told its tabs changed when they didn't.
      *
+     * It also has the [catalog] look for a concert that is due while a car is subscribed,
+     * which counts as a feed change once it is found.
+     *
      * A browser can subscribe only through [onGetItem] (Media3's default [onSubscribe]
      * asks it), so untrusted apps are never subscribed. The [mayBrowse] check here keeps
      * the rule visible where the notification goes out. Rows are playable leaves with no
@@ -397,6 +401,15 @@ internal class CarLibraryCallback(
                 // The root too: with nothing else to offer, it is what carries the message.
                 session.notifySubscribers(CarMediaIds.ROOT)
             }
+        }
+        launch {
+            catalog.lookForDueConcerts(
+                mayLook = {
+                    !session.player.isPlaying &&
+                        listOf(CarMediaIds.ROOT, CarMediaIds.FEED)
+                            .any { session.getSubscribedControllers(it).any(::mayBrowse) }
+                },
+            )
         }
         launch {
             var listedDownloads = hasDownloads()
@@ -490,7 +503,7 @@ internal class CarLibraryCallback(
             runCatchingNonCancellation { rows() }.fold(
                 onSuccess = { items ->
                     if (items == null) {
-                        LibraryResult.ofError(nothingToListError(openApp))
+                        LibraryResult.ofError(nothingToListError(catalog.nothingToListMessage(), openApp))
                     } else {
                         // A page past the end of a list is empty, which is not an error.
                         LibraryResult.ofItemList(items.browsePage(page, pageSize), params)

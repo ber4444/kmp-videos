@@ -35,8 +35,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -52,6 +55,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Instant
 
 /**
  * The Android Auto browse tree: what a car may list and play, who may ask, and what
@@ -798,6 +806,96 @@ class CarMediaLibraryTest {
         client.close()
     }
 
+    @Test
+    fun withNothingToListTheCarSaysWhenTheNextConcertIs() {
+        val concerts = DueConcertServer()
+        val catalog = concerts.catalog(now = START - 1.hours)
+
+        val error = assertNotNull(carLists(CarMediaIds.ROOT, catalog).sessionError)
+
+        val time = assertNotNull(upcomingNote(listOf(START), START - 1.hours, isLive = false)).next
+        assertEquals("$time. Or connect to Discord on your phone to see members' events", error.message)
+    }
+
+    @Test
+    fun withNoDateLeftTheCarOnlyAsksForTheConnection() {
+        val error = assertNotNull(carLists(CarMediaIds.ROOT, DueConcertServer().catalog(now = START + 1.hours)).sessionError)
+
+        assertEquals(CAR_NOTHING_TO_LIST_MESSAGE, error.message)
+    }
+
+    /** The empty list the car was given is cached for a day, so only a forced look finds the concert. */
+    @Test
+    fun aDueConcertReachesTheCarOnceItIsThere() = runTest {
+        val concerts = DueConcertServer()
+        val catalog = concerts.catalog(now = START)
+        var changes = 0
+        backgroundScope.launch { catalog.changes.collect { changes++ } }
+        assertEquals(emptyList(), catalog.events())
+        backgroundScope.launch { catalog.lookForDueConcerts(mayLook = { true }) }
+
+        realTimeUntil { concerts.manifestLoads >= 3 }
+        assertEquals(0, changes, "nothing new, so the car is left alone")
+
+        concerts.manifest = "$CONCERT_STREAM_URL | Night One"
+        realTimeUntil { changes == 1 }
+        assertEquals(listOf("Night One"), catalog.events().map { it.title })
+    }
+
+    @Test
+    fun theCarLooksForNoConcertUnlessOneIsDueAndACarIsThere() = runTest {
+        val tooEarly = DueConcertServer()
+        val nobodyThere = DueConcertServer()
+        val gallerysFeed = DueConcertServer()
+        backgroundScope.launch { tooEarly.catalog(now = START - 1.hours).lookForDueConcerts(mayLook = { true }) }
+        backgroundScope.launch { nobodyThere.catalog(now = START).lookForDueConcerts(mayLook = { false }) }
+        backgroundScope.launch { gallerysFeed.catalog(now = START, published = feed).lookForDueConcerts(mayLook = { true }) }
+
+        repeat(5) {
+            testScheduler.advanceTimeBy(1.minutes)
+            withContext(Dispatchers.Default) { delay(20) }
+        }
+
+        assertEquals(listOf(0, 0, 0), listOf(tooEarly, nobodyThere, gallerysFeed).map { it.manifestLoads })
+    }
+
+    /** A token service with one concert date and, until [manifest] is set, no concert. */
+    private class DueConcertServer {
+        @Volatile var manifest = ""
+
+        @Volatile var manifestLoads = 0
+        private val client = HttpClient(
+            MockEngine { request ->
+                when (request.url.toString()) {
+                    CONCERTS_MANIFEST_URL -> respond(manifest).also { manifestLoads++ }
+                    CONCERT_STREAM_URL -> respond(VOD_PLAYLIST)
+                    FeedConfig.upcomingConcertsUrl -> respond("""{"dates":["$START"]}""")
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            },
+        )
+
+        fun catalog(now: Instant, published: List<EventInfo> = emptyList()) = CarCatalog(
+            client,
+            concertsManifestUrl = { CONCERTS_MANIFEST_URL },
+            publishedFeed = MutableStateFlow(published),
+            clock = object : Clock {
+                override fun now(): Instant = now
+            },
+        )
+    }
+
+    private suspend fun TestScope.realTimeUntil(condition: () -> Boolean) {
+        repeat(200) {
+            if (condition()) return
+            // The mock engine answers on a real thread, and the looks run on test time.
+            withContext(Dispatchers.Default) { delay(10) }
+            testScheduler.advanceTimeBy(1.minutes)
+            testScheduler.runCurrent()
+        }
+        fail("nothing happened")
+    }
+
     private fun mediaKey(keyCode: Int, action: Int = KeyEvent.ACTION_DOWN): Intent =
         Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(action, keyCode))
 
@@ -946,6 +1044,7 @@ class CarMediaLibraryTest {
         callback().onGetLibraryRoot(this, browser, null).get()
 
     private companion object {
+        val START: Instant = Instant.parse("2027-01-03T01:00:00Z")
         const val MEMBER_DOWNLOAD_URI = "https://streams.example/live/event15_360p/playlist.m3u8"
         const val CONCERT_DOWNLOAD_NUMBER = FeedConfig.CONCERT_EVENT_NUMBER_BASE + 2
         const val CONCERT_DOWNLOAD_ID = "download:1000002"
