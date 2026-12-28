@@ -121,6 +121,14 @@ class PlayerScreenItemTest {
     }
 
     @Test
+    fun retryAfterAndroidTookTheDecoderAwayCarriesOnToo() {
+        assertEquals(
+            ScreenStart.Recover(1_200_000),
+            screenStart(failed(PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED), "event:7"),
+        )
+    }
+
+    @Test
     fun retryOnALiveEventAfterALostConnectionGoesBackToLive() {
         val code = PlaybackException.ERROR_CODE_TIMEOUT
         assertEquals(

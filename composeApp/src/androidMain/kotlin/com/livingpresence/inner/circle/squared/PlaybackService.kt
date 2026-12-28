@@ -131,6 +131,8 @@ internal class PlaybackService : MediaLibraryService() {
         lostLinkPolicy.follow(player)
         // After an outage, someone who was watching live goes back to live.
         player.keepLive()
+        // Losing the decoder, as on entering Android XR's Full Space, doesn't end playback either.
+        player.recoverLostDecoder()
 
         val sessionActivityIntent = packageManager.getLaunchIntentForPackage(packageName)
             ?.let { intent ->

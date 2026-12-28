@@ -196,6 +196,12 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   opened offline fails after the usual few tries, because it has no ladder until Retry resolves one,
   and so does a refusal by the server. Test with Wi-Fi and mobile data *off* as well as
   with a link that goes quiet: only the first made Media3 fail within 20 s.
+- **On Android a lost decoder doesn't end playback either.** Android takes video decoders away
+  when it runs short, and one can fail by itself; Media3 fails the player for both. Entering
+  Android XR's Full Space did it (#199). `recoverLostDecoder` prepares the service's player
+  again at once, at the same position, up to 3 times a minute. After that the error overlay
+  shows, as the stream may be what can't be decoded. Retry keeps the viewer's place after a
+  decoder that was taken away, but starts over after one that failed (`screenStart`).
 - **A link that is only slow says "Slow connection" on both platforms, after a 2 s stall.**
   `SlowLinkMonitor` decides when. iOS feeds it from `IosPlayback`'s 250 ms look, Android
   from `PlayerState`'s 500 ms poll, and `PlayerState.linkNotice` picks what Android shows: a
@@ -397,7 +403,7 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   of a scroll. Give a player that only shows a frame `maxMaxBufferLength: 1`, as the tiles and
   the scrub previews do. That doesn't stop a live stream's playlist from being loaded every few
   seconds: call `stopLoad()` once the frame is there, or `destroy()` when nobody needs the
-  player any more. The scrub previews' frames stay in IndexedDB for good, hence `pictureKey`.
+  player any more, as the tiles do. The scrub previews' frames stay in IndexedDB for good, hence `pictureKey`.
 - **On the web, a scrub preview is downloaded only where the link has room beside the video**:
   600 kbps over the tier hls.js loads (`ScrubPreviewGate`). The rule iOS has, "not on the
   lowest tier", let them through at 1200 kbps, where 720p leaves nearly nothing: three drags
@@ -410,11 +416,15 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   same, Safari now and then never does, and hls.js only helps a video that is playing. The scrub
   previews step in by themselves (`WasmPreviewFrameEngine.kt`). It took rests of 3 s on the
   slider to see it, once in about eight, so test in the iPhone Simulator's Safari too.
+- **On the web, don't lay a picture over the canvas: copy it, and let Compose draw it.** Nothing
+  on the canvas shows through HTML on top of it. The gallery's stills were `<video>`s there, and
+  hid the LIVE badge, and the Back and Sign out buttons when a tile was under them (#253).
+  `loadGalleryStill` copies the frame. The copy needs `crossOrigin` set where the browser plays
+  the stream itself (Safari on an iPhone before iOS 17.1).
 - **HTML laid over the web canvas is placed in CSS pixels, and Compose measures in device
-  pixels.** Divide by `LocalDensity.current.density`, as the tiles' stills and the player's video
-  do. Without it things look right on a 1x screen only: the stills came out three times too big
-  on an iPhone. Check at a pixel ratio of 2 or 3. Whatever lies there also hides what Compose
-  draws under it.
+  pixels.** Divide by `LocalDensity.current.density`, as the player's video and its scrub previews
+  do. Without it things look right on a 1x screen only: the gallery's stills, when they were HTML,
+  came out three times too big on an iPhone. Check at a pixel ratio of 2 or 3.
 - **The web landing page links the stores and the privacy policy.** `AppLinks.kt`
   holds the App Store, Google Play and privacy policy URLs; `showsAppLinks` is
   true only on wasm, since store builds are already installed from those stores.
