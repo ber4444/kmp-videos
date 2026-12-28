@@ -31,12 +31,14 @@ android {
         // qualifies — but a resume path started from the background (media
         // button, PlaybackResumption) would be silenced without a sound.
         targetSdk = 37
-        // The checked-in value is the floor for local builds. codemagic.yaml's
-        // android-release workflow overrides it with -PversionCode=<highest on
+        // The checked-in value is the floor for local builds. The
+        // android-play-internal.yml workflow overrides it with -PversionCode=<highest on
         // Play + 1>, looked up at build time, so a scheduled build never collides
         // with the last upload and nobody has to bump this by hand each week.
         versionCode = providers.gradleProperty("versionCode").map(String::toInt).getOrElse(7016)
-        versionName = "1.4"
+        // gradle.properties holds the local default; app-release.yml passes the release tag's
+        // version (tools/release/app_version.py), so this is not bumped by hand either.
+        versionName = providers.gradleProperty("appVersionName").get()
     }
 
     buildFeatures {

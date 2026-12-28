@@ -79,7 +79,7 @@ you happen to be standing in.
 No local Docker daemon is needed — `fly deploy` falls back to a remote builder.
 
 Then point the apps at it by setting `SONIOX_TOKEN_URL` in the gitignored
-`secrets.properties` (and in the Codemagic `app_secrets` group for iOS builds):
+`secrets.properties` (and in the `SONIOX_TOKEN_URL` repository variable for store builds):
 
 ```
 SONIOX_TOKEN_URL=https://your-app.fly.dev
