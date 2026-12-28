@@ -1,12 +1,13 @@
 name: iOS TestFlight
 
-# iOS build of Apollo Videos, uploaded to TestFlight for the internal "Internal Testing" group.
+# iOS build of Apollo Videos, uploaded to TestFlight. Its "Internal Testing" group gets every
+# build by itself.
 #
 # A port of the retired codemagic.yaml's ios-release to GitHub's free macOS runners (this repository
 # is public), modelled on compose-multiplatform-chess's ios-testflight.yml: the same Release
 # framework, XcodeGen and archive steps, the same build number rule (App Store Connect's highest
-# + 1) and the same beta group, run through the open-source codemagic-cli-tools that Codemagic
-# used, so it needs no Codemagic account.
+# + 1), run through the open-source codemagic-cli-tools that Codemagic used, so it needs no Codemagic
+# account.
 #
 # One-time setup: "Store releases on GitHub Actions" in docs/building.md.
 #   Secrets:
@@ -74,7 +75,6 @@ jobs:
       build_number: ${{ steps.build.outputs.build_number }}
     env:
       BUNDLE_ID: com.livingpresence.inner.circle.squared
-      BETA_GROUPS: Internal Testing
       UPLOAD: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.upload) }}
     # The App Store Connect secrets are set on the steps that call Apple, not on the job, so the
     # Gradle and Xcode builds never see them.
@@ -214,6 +214,7 @@ jobs:
             exit 0
           fi
           app_id=$(app-store-connect apps list --bundle-id-identifier "$BUNDLE_ID" --strict-match-identifier --json | jq -er '.[0].id')
+          echo "APP_ID=$app_id" >> "$GITHUB_ENV"
           latest=$(app-store-connect get-latest-build-number "$app_id" --platform IOS --all-versions)
           latest=${latest:-0}
           [[ "$latest" =~ ^[0-9]+$ ]] || { echo "::error::expected an integer TestFlight build number, got '$latest'"; exit 1; }
@@ -255,13 +256,25 @@ jobs:
           APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          IFS=, read -ra groups <<<"$BETA_GROUPS"
-          # --testflight is codemagic.yaml's submit_to_testflight: true.
-          app-store-connect publish \
-            --path "build/ios/ipa/*.ipa" \
-            --testflight \
-            --beta-group "${groups[@]}" \
-            --max-build-processing-wait 60
+          # Upload only. The Internal Testing group gets every build by itself, and Apple refuses to have
+          # one added to it ("Cannot add internal group to a build"), so --beta-group failed the run
+          # after a good upload. --testflight would send the build to Apple's review for external testers.
+          app-store-connect publish --path "build/ios/ipa/*.ipa"
+          # Without those options publish doesn't wait for Apple, which can still find the build invalid.
+          state=
+          for ((i = 0; i < 90; i++)); do
+            state=$(app-store-connect builds list --app-id "$APP_ID" --platform IOS \
+              --version-string "$VERSION_NAME" --build-version-number "$IOS_BUILD_NUMBER" --json \
+              | jq -r '.[0].attributes.processingState // "not listed yet"') || state="unknown (the check failed)"
+            echo "Build $IOS_BUILD_NUMBER: $state"
+            case "$state" in
+              VALID) exit 0 ;;
+              INVALID | FAILED) echo "::error::Apple could not process build $IOS_BUILD_NUMBER ($state); see TestFlight in App Store Connect"; exit 1 ;;
+            esac
+            sleep "${POLL_SECONDS:-30}"
+          done
+          # The upload itself went through, so this is no failed release.
+          echo "::warning::Uploaded, but Apple had not confirmed build $IOS_BUILD_NUMBER as valid after 45 minutes (last state: $state); check TestFlight in App Store Connect"
 
       - name: Keep the .ipa and dSYMs
         if: always()
@@ -288,5 +301,5 @@ jobs:
             echo "### iOS build"
             echo "- Version: ${VERSION_NAME:-not picked} (build ${IOS_BUILD_NUMBER:-not picked})"
             if [[ "${HAVE_SIGNING:-false}" == true ]]; then echo "- Signed for the App Store"; else echo "- **Archived unsigned** (no App Store Connect secrets): nothing to upload"; fi
-            if [[ "$UPLOAD" == true ]]; then echo "- Upload to TestFlight (${BETA_GROUPS}): requested"; else echo "- Build only: nothing uploaded"; fi
+            if [[ "$UPLOAD" == true ]]; then echo "- Upload to TestFlight: requested"; else echo "- Build only: nothing uploaded"; fi
           } >> "$GITHUB_STEP_SUMMARY"
