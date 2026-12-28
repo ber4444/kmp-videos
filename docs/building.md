@@ -145,9 +145,6 @@ the number per team). If compose-multiplatform-chess is on the same Apple team, 
 `MAC_CERTIFICATE_PRIVATE_KEY` value can be reused here, so both apps share its certificate. Otherwise
 make a new key with `openssl genrsa 2048`.
 
-Once the first *App release* run has uploaded, turn off the two Codemagic schedules in its
-dashboard's *Scheduled builds* tab, so the weekly builds don't run twice.
-
 ## Web
 
 ```bash
