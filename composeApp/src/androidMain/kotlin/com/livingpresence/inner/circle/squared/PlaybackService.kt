@@ -158,8 +158,6 @@ internal class PlaybackService : MediaLibraryService() {
                     mediaItem?.mediaId
                         ?.takeIf(CarMediaIds::isResumable)
                         ?.let { lastPlayed.mediaId = it }
-                    // Something to play needs the controls a fatal library error takes away.
-                    if (mediaItem != null) session?.clearReplicatedLibraryError()
                 }
             },
         )
@@ -182,18 +180,9 @@ internal class PlaybackService : MediaLibraryService() {
             downloads = downloads,
             resolveItem = itemResolver::resolve,
             lastPlayed = lastPlayed,
-            // The car's "connect on your phone" message opens what the notification opens.
-            openApp = sessionActivityIntent,
         )
 
         val sessionBuilder = MediaLibrarySession.Builder(this, player, callback)
-            // Android Auto shows a library error's message only when the platform session
-            // reads STATE_ERROR. With Media3's default non-fatal copy, the car's "connect on
-            // your phone" message (nothingToListError) stayed a bare "No items" on the DHU.
-            // A fatal copy also takes every action off the session until it clears, so
-            // that error is raised only with nothing loaded, and the listener above clears it
-            // as soon as something is.
-            .setLibraryErrorReplicationMode(MediaLibrarySession.LIBRARY_ERROR_REPLICATION_MODE_FATAL)
         sessionActivityIntent?.let { sessionBuilder.setSessionActivity(it) }
         val librarySession = sessionBuilder.build()
         session = librarySession

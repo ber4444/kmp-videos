@@ -270,18 +270,16 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   `ControllerInfo.isTrusted` controllers. The root has two folders, which the
   car shows as tabs. **Feed** (`event:N`) lists only the feed the gallery
   published (`PublishedFeed`) or, on a cold start, the public concerts. With
-  neither, no downloads and nothing loaded in the player, the *root* answers
-  `ERROR_SESSION_AUTHENTICATION_EXPIRED` with "Connect to Discord on your phone"
-  (`nothingToListError`), after the time of the next concert if `:server` gives one.
-  Around that time `CarCatalog.lookForDueConcerts` looks for the concert once a minute, as the
-  Concerts page does. It must force a refresh, because the catalog keeps a list, an empty one
-  too, for a day. Only a changed list makes the car reload.
-  `PlaybackService` replicates library errors as **fatal** on purpose. Android Auto draws an error's message only when the
-  session already reads `STATE_ERROR` as it opens the app. Media3's default
-  non-fatal copy showed "No items" on the DHU, and so did a Feed tab that failed
-  after Android Auto drew it. Android Auto drew no resolution button either way.
-  A fatal error takes every action off the session until it clears, hence the
-  nothing-loaded guard and the clear when the player loads an item.
+  neither, it has one row (`CarNote`) that says when the next concert is, if `:server`
+  gives a date, and to connect to Discord on the phone. Around that time
+  `CarCatalog.lookForDueConcerts` looks for the concert once a minute, as the Concerts page
+  does. It must force a refresh, because the catalog keeps a list, an empty one too, for a
+  day. Only a changed list makes the car reload.
+  Don't say it with an error instead: Android Auto draws an error's message only when the
+  session already reads `STATE_ERROR` as it opens the app, so opened from the car's app list
+  it showed "No items" (seen on the DHU). It also has to be a fatal error, which takes every
+  action off the session. Any row can be tapped, playable or not, and opens as a folder,
+  hence the row's own page (`note`), which lists what the feed does.
   **Downloads** (`download:N`) appears only when it has entries. It lists
   completed downloads from the `DownloadCenter` index and plays each one's stored
   rendition URI from the cache, never re-resolving it over the network.

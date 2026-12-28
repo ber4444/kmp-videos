@@ -26,13 +26,16 @@ import kotlin.time.Instant
 /** What the car says in place of an empty list, when it knows of no date to wait for. */
 internal const val CAR_NOTHING_TO_LIST_MESSAGE: String = "Connect to Discord on your phone to see events"
 
-/** What follows the next concert's time in [CarCatalog.nothingToListMessage]. */
+/** What follows the next concert's time in [CarCatalog.nothingToList]. */
 private const val CAR_OR_CONNECT = "Or connect to Discord on your phone to see members' events"
 
 /** How long the dates are good for. `:server` reads them once an hour too. */
 private val DATES_TTL = 1.hours
 
-/** How long the car's empty-list message waits for the dates. Android Auto draws it only if it is there in time. */
+/** What the car lists in place of an empty feed: a line, and a smaller one under it. */
+internal data class CarNote(val title: String, val subtitle: String? = null)
+
+/** How long the car's empty feed waits for the dates, before it says only how to sign in. */
 private val DATES_WAIT = 2.seconds
 
 /**
@@ -116,10 +119,10 @@ internal class CarCatalog(
      * What to say when [events] is empty: when the next concert is, as the Concerts page
      * says it, or only how to sign in when that isn't known.
      */
-    suspend fun nothingToListMessage(): String {
+    suspend fun nothingToList(): CarNote {
         withTimeoutOrNull(DATES_WAIT) { refreshDates() }
-        val note = upcomingNote(dates, clock.now(), isLive = false) ?: return CAR_NOTHING_TO_LIST_MESSAGE
-        return "${note.next}. $CAR_OR_CONNECT"
+        val note = upcomingNote(dates, clock.now(), isLive = false) ?: return CarNote(CAR_NOTHING_TO_LIST_MESSAGE)
+        return CarNote(note.next, CAR_OR_CONNECT)
     }
 
     /**
@@ -151,8 +154,7 @@ internal class CarCatalog(
         } catch (_: Exception) {
             return
         }
-        // Not on every look: each change makes the car reload, and a message it is showing
-        // may not be drawn again.
+        // Not on every look: each change makes the car reload its list.
         if (after.map { it.streamUrl to it.isLive } != before.map { it.streamUrl to it.isLive }) found.tryEmit(Unit)
     }
 

@@ -1,12 +1,10 @@
 package com.livingpresence.inner.circle.squared
 
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
 import android.view.KeyEvent
-import androidx.core.os.BundleCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -103,7 +101,6 @@ class CarMediaLibraryTest {
 
     private fun callback(
         catalog: CarCatalog = CarCatalog(FailingHttpClient, publishedFeed = MutableStateFlow(feed)),
-        openApp: PendingIntent? = null,
         carConnected: Boolean = false,
     ) = CarLibraryCallback(
         appPackageName = context.packageName,
@@ -125,7 +122,6 @@ class CarMediaLibraryTest {
             )
         },
         lastPlayed = lastPlayed,
-        openApp = openApp,
         stopCaptions = { captionStops++ },
         carConnected = { carConnected },
     )
@@ -203,58 +199,25 @@ class CarMediaLibraryTest {
     }
 
     /**
-     * Signed out with no public concerts, no downloads and nothing loaded, Android Auto used
-     * to show a bare "No items". The code is the one Media3 copies into the platform
-     * PlaybackState for a legacy browser. PlaybackService copies it as a fatal error, the only
-     * kind whose message Android Auto draws.
+     * Signed out with no public concerts, Android Auto used to show a bare "No items". The
+     * feed says why in a row, because an error's message is not drawn once the car has opened
+     * the app.
      */
     @Test
     fun aCarWithNothingToListIsToldToConnectOnThePhone() {
-        val openApp = PendingIntent.getActivity(
-            context,
-            0,
-            Intent(Intent.ACTION_MAIN).setPackage(context.packageName),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
         val nothing = CarCatalog(FailingHttpClient, concertsManifestUrl = { "" }, publishedFeed = MutableStateFlow(emptyList()))
 
-        val children = callback(nothing, openApp).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
-
-        assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, children.resultCode)
-        val error = assertNotNull(children.sessionError)
-        assertEquals(CAR_NOTHING_TO_LIST_MESSAGE, error.message)
-        assertEquals(CAR_OPEN_APP_LABEL, error.extras.getString(MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT))
-        assertEquals(
-            openApp,
-            BundleCompat.getParcelable(error.extras, MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_INTENT_COMPAT, PendingIntent::class.java),
-        )
-        // The app's own browser gets the same answer; an untrusted one still learns nothing.
-        assertEquals(
-            SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED,
-            callback(nothing).onGetChildren(session, ownApp, CarMediaIds.ROOT, 0, 10, null).get().resultCode,
-        )
+        assertEquals(listOf(CarMediaIds.FEED), carLists(CarMediaIds.ROOT, nothing).ids())
+        val note = carLists(CarMediaIds.FEED, nothing).value.orEmpty().single()
+        assertEquals(CarMediaIds.NOTE, note.mediaId)
+        assertEquals(CAR_NOTHING_TO_LIST_MESSAGE, note.mediaMetadata.title.toString())
+        assertEquals(false, note.mediaMetadata.isPlayable)
+        // A tap on the row opens it, and must not lead to a bare "No items" either.
+        assertEquals(listOf(CarMediaIds.NOTE), carLists(CarMediaIds.NOTE, nothing).ids())
         assertEquals(
             SessionError.ERROR_PERMISSION_DENIED,
-            callback(nothing).onGetChildren(session, stranger, CarMediaIds.ROOT, 0, 10, null).get().resultCode,
+            callback(nothing).onGetChildren(session, stranger, CarMediaIds.NOTE, 0, 10, null).get().resultCode,
         )
-        // The message is the root's: the Feed tab itself is only ever a list.
-        callback(nothing).onGetChildren(session, androidAuto, CarMediaIds.FEED, 0, Int.MAX_VALUE, null).get().let { feed ->
-            assertEquals(LibraryResult.RESULT_SUCCESS, feed.resultCode)
-            assertEquals(emptyList(), feed.value.orEmpty().toList())
-        }
-    }
-
-    @Test
-    fun withoutAnAppToOpenTheMessageHasNoButton() {
-        val nothing = CarCatalog(FailingHttpClient, concertsManifestUrl = { "" }, publishedFeed = MutableStateFlow(emptyList()))
-
-        val error = assertNotNull(
-            callback(nothing).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get().sessionError,
-        )
-
-        assertEquals(CAR_NOTHING_TO_LIST_MESSAGE, error.message)
-        assertFalse(error.extras.containsKey(MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_INTENT_COMPAT))
-        assertFalse(error.extras.containsKey(MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT))
     }
 
     @Test
@@ -295,9 +258,7 @@ class CarMediaLibraryTest {
             publishedFeed = MutableStateFlow(emptyList()),
         )
 
-        val children = callback(noConcerts).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
-
-        assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, children.resultCode)
+        assertEquals(listOf(CarMediaIds.NOTE), carLists(CarMediaIds.FEED, noConcerts).ids())
     }
 
     /**
@@ -313,9 +274,7 @@ class CarMediaLibraryTest {
             publishedFeed = MutableStateFlow(emptyList()),
         )
 
-        val children = callback(unreachable).onGetChildren(session, androidAuto, CarMediaIds.ROOT, 0, Int.MAX_VALUE, null).get()
-
-        assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, children.resultCode)
+        assertEquals(listOf(CarMediaIds.NOTE), carLists(CarMediaIds.FEED, unreachable).ids())
     }
 
     @Test
@@ -331,22 +290,6 @@ class CarMediaLibraryTest {
         assertEquals(SessionError.ERROR_IO, children.resultCode)
         // Not the connect message: a feed that fails to load keeps its tab, which shows the failure.
         assertEquals(listOf(CarMediaIds.FEED), carLists(CarMediaIds.ROOT, broken).ids())
-    }
-
-    /**
-     * The message is replicated as a fatal error, which takes the session's controls away.
-     * With an item loaded, the car and the phone need those, so the car gets its Feed tab,
-     * empty.
-     */
-    @Test
-    fun withSomethingLoadedAnEmptyFeedIsAnEmptyTab() {
-        val nothing = CarCatalog(FailingHttpClient, concertsManifestUrl = { "" }, publishedFeed = MutableStateFlow(emptyList()))
-        player.setMediaItem(playbackMediaItem(uri = "https://streams.example/7.m3u8", title = "Spring concert", mediaId = "event:7"))
-
-        assertEquals(listOf(CarMediaIds.FEED), carLists(CarMediaIds.ROOT, nothing).ids())
-        val children = callback(nothing).onGetChildren(session, androidAuto, CarMediaIds.FEED, 0, Int.MAX_VALUE, null).get()
-        assertEquals(LibraryResult.RESULT_SUCCESS, children.resultCode)
-        assertEquals(emptyList(), children.value.orEmpty().toList())
     }
 
     @Test
@@ -385,17 +328,12 @@ class CarMediaLibraryTest {
             .buildAsync()
         try {
             val browser = browserFuture.await()
-            // Android Auto subscribes to the root and to each tab it shows.
-            for (parentId in listOf(CarMediaIds.ROOT, CarMediaIds.FEED)) {
+            // Android Auto subscribes to the root, to each tab it shows, and to a row it opens.
+            for (parentId in listOf(CarMediaIds.ROOT, CarMediaIds.FEED, CarMediaIds.NOTE)) {
                 assertEquals(LibraryResult.RESULT_SUCCESS, browser.subscribe(parentId, null).await().resultCode)
             }
-            // Cold start, signed out, no concerts, no downloads: the root tells the car to
-            // connect on the phone. The subscription survives the error, which is what lets
-            // the publish reach it.
-            browser.children(CarMediaIds.ROOT).let { coldStart ->
-                assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, coldStart.resultCode)
-                assertEquals(CAR_NOTHING_TO_LIST_MESSAGE, coldStart.sessionError?.message)
-            }
+            // Cold start, signed out, no concerts: the feed says to connect on the phone.
+            assertEquals(listOf(CarMediaIds.NOTE), browser.childIds(CarMediaIds.FEED))
             // Media3 notifies once on subscribing; only what follows a publish counts here.
             idleMainLooper()
             changed.clear()
@@ -403,19 +341,16 @@ class CarMediaLibraryTest {
             PublishedFeed.publish(feed)
             idleMainLooper()
 
-            assertEquals(setOf(CarMediaIds.ROOT, CarMediaIds.FEED), changed.toSet())
-            browser.children(CarMediaIds.ROOT).let { signedIn ->
-                assertEquals(LibraryResult.RESULT_SUCCESS, signedIn.resultCode, "the message gives way to the tabs")
-                assertEquals(listOf(CarMediaIds.FEED), signedIn.ids())
-            }
+            assertEquals(setOf(CarMediaIds.FEED, CarMediaIds.NOTE), changed.toSet())
             assertEquals(listOf("event:42", "event:7"), browser.childIds(CarMediaIds.FEED))
+            assertEquals(listOf("event:42", "event:7"), browser.childIds(CarMediaIds.NOTE), "the row's page shows them too")
 
             changed.clear()
             PublishedFeed.clear()
             idleMainLooper()
 
-            assertEquals(setOf(CarMediaIds.ROOT, CarMediaIds.FEED), changed.toSet(), "signing out must reach the car too")
-            assertEquals(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, browser.children(CarMediaIds.ROOT).resultCode)
+            assertEquals(setOf(CarMediaIds.FEED, CarMediaIds.NOTE), changed.toSet(), "signing out must reach the car too")
+            assertEquals(listOf(CarMediaIds.NOTE), browser.childIds(CarMediaIds.FEED))
         } finally {
             watcher.cancel()
             MediaBrowser.releaseFuture(browserFuture)
@@ -506,12 +441,9 @@ class CarMediaLibraryTest {
         val failing = coldStart { throw IOException("offline") }
 
         // ExtraVideoCatalog reads an unreachable list as an empty one: see
-        // anUnreachableConcertsManifestReadsAsNothingToList. With a download to play, that
-        // is an empty tab, not the full-screen message, which would hide the Downloads tab.
-        carLists(CarMediaIds.FEED, unreachable).let { feed ->
-            assertEquals(LibraryResult.RESULT_SUCCESS, feed.resultCode)
-            assertEquals(emptyList(), feed.ids())
-        }
+        // anUnreachableConcertsManifestReadsAsNothingToList. The feed says so in its own tab,
+        // and the Downloads tab stays beside it.
+        assertEquals(listOf(CarMediaIds.NOTE), carLists(CarMediaIds.FEED, unreachable).ids())
         assertEquals(SessionError.ERROR_IO, carLists(CarMediaIds.FEED, failing).resultCode)
         for (catalog in listOf(unreachable, failing)) {
             assertEquals(listOf(CarMediaIds.FEED, CarMediaIds.DOWNLOADS), carLists(CarMediaIds.ROOT, catalog).ids())
@@ -811,17 +743,19 @@ class CarMediaLibraryTest {
         val concerts = DueConcertServer()
         val catalog = concerts.catalog(now = START - 1.hours)
 
-        val error = assertNotNull(carLists(CarMediaIds.ROOT, catalog).sessionError)
+        val note = carLists(CarMediaIds.FEED, catalog).value.orEmpty().single().mediaMetadata
 
         val time = assertNotNull(upcomingNote(listOf(START), START - 1.hours, isLive = false)).next
-        assertEquals("$time. Or connect to Discord on your phone to see members' events", error.message)
+        assertEquals(time, note.title.toString())
+        assertEquals("Or connect to Discord on your phone to see members' events", note.subtitle.toString())
     }
 
     @Test
     fun withNoDateLeftTheCarOnlyAsksForTheConnection() {
-        val error = assertNotNull(carLists(CarMediaIds.ROOT, DueConcertServer().catalog(now = START + 1.hours)).sessionError)
+        val note = carLists(CarMediaIds.FEED, DueConcertServer().catalog(now = START + 1.hours)).value.orEmpty().single().mediaMetadata
 
-        assertEquals(CAR_NOTHING_TO_LIST_MESSAGE, error.message)
+        assertEquals(CAR_NOTHING_TO_LIST_MESSAGE, note.title.toString())
+        assertNull(note.subtitle)
     }
 
     /** The empty list the car was given is cached for a day, so only a forced look finds the concert. */
