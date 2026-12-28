@@ -212,7 +212,22 @@ jobs:
         # A completed release, as codemagic.yaml's submit_as_draft: false. Promote from Play Console.
         env:
           GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS }}
-        run: google-play bundles publish --bundle "$AAB" --track "$GOOGLE_PLAY_TRACK"
+        # While an update of the app stands rejected, Play takes no upload that would go to review by
+        # itself ("Changes cannot be sent for review automatically"). Only then, upload again with
+        # the changes held back, to be sent for review by hand in Play Console. The option can't
+        # simply stay on: Play refuses it for an app whose changes do go to review by themselves. The
+        # bundle and its release are one Play edit, so a refused try leaves nothing behind and the
+        # same version code can be used again.
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/play-publish.log"
+          publish=(google-play bundles publish --bundle "$AAB" --track "$GOOGLE_PLAY_TRACK")
+          if ! "${publish[@]}" 2>&1 | tee "$log"; then
+            grep -q 'Changes cannot be sent for review automatically' "$log" || exit 1
+            "${publish[@]}" --changes-not-sent-for-review
+            echo "HELD_BACK=true" >> "$GITHUB_ENV"
+            echo "::warning::Uploaded, but not sent for review. Send version code $VERSION_CODE for review in Play Console (Publishing overview), after checking what else is waiting there."
+          fi
 
       - name: Upload the R8 mapping file
         # Lets Play Console deobfuscate this version's crash reports. The release is already out by
@@ -246,4 +261,5 @@ jobs:
             echo "- Version: ${VERSION_NAME:-not picked} (version code ${VERSION_CODE:-not picked})"
             if [[ "${HAVE_KEYSTORE:-false}" == true ]]; then echo "- Signed with the upload key"; else echo "- **Signed with the debug key** (no ANDROID_UPLOAD_* secrets): Play would reject this bundle"; fi
             if [[ "$UPLOAD" == true ]]; then echo "- Upload to Internal testing: requested"; else echo "- Build only: nothing uploaded"; fi
+            if [[ "${HELD_BACK:-false}" == true ]]; then echo "- **Not sent for review**: Play holds the changes until someone sends them in Play Console (Publishing overview)"; fi
           } >> "$GITHUB_STEP_SUMMARY"

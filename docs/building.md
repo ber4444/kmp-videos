@@ -97,6 +97,12 @@ Connect closes an approved version to new builds), so ship through *App release*
 changes it, and *App release* plans the version on a pull request that changes it or
 `tools/release/`.
 
+While an update of the app stands rejected, Google Play takes no upload that would go to review by
+itself. The Android workflow then uploads with the changes held back, and warns about it in the run.
+Send them for review in Play Console under *Publishing overview*, after checking what else is waiting
+there: it may include the rejected update. Once Play sends changes to review by itself again, so does
+the workflow.
+
 ### Version names, build numbers and GitHub releases
 
 The user-visible version name comes from the release tags. *App release* takes the newest
