@@ -196,6 +196,12 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   opened offline fails after the usual few tries, because it has no ladder until Retry resolves one,
   and so does a refusal by the server. Test with Wi-Fi and mobile data *off* as well as
   with a link that goes quiet: only the first made Media3 fail within 20 s.
+- **On Android a lost decoder doesn't end playback either.** Android takes video decoders away
+  when it runs short, and one can fail by itself; Media3 fails the player for both. Entering
+  Android XR's Full Space did it (#199). `recoverLostDecoder` prepares the service's player
+  again at once, at the same position, up to 3 times a minute. After that the error overlay
+  shows, as the stream may be what can't be decoded. Retry keeps the viewer's place after a
+  decoder that was taken away, but starts over after one that failed (`screenStart`).
 - **A link that is only slow says "Slow connection" on both platforms, after a 2 s stall.**
   `SlowLinkMonitor` decides when. iOS feeds it from `IosPlayback`'s 250 ms look, Android
   from `PlayerState`'s 500 ms poll, and `PlayerState.linkNotice` picks what Android shows: a
