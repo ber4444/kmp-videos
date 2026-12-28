@@ -87,7 +87,7 @@ Store builds run on GitHub Actions, as in compose-multiplatform-chess. Codemagic
 | --- | --- | --- |
 | [`app-release.yml`](../.github/workflows/app-release.yml) | Picks the version, calls the two below, tags the release | Mondays 06:23 UTC (Sunday 22:23 in California), or *Run workflow* |
 | [`android-play-internal.yml`](../.github/workflows/android-play-internal.yml) | `:androidApp:bundleRelease`, signed with the Play upload key | Google Play, `internal` track, as a completed release |
-| [`ios-testflight.yml`](../.github/workflows/ios-testflight.yml) | Release framework, `xcodegen`, archive, IPA | TestFlight, *Internal Testing* group |
+| [`ios-testflight.yml`](../.github/workflows/ios-testflight.yml) | Release framework, `xcodegen`, archive, IPA | TestFlight, whose *Internal Testing* group gets every build by itself |
 
 Merging to `main` doesn't ship anything. To release between weekly runs, run *App release* from the
 Actions tab. A scheduled run on a commit that is already tagged ships nothing. The two store
