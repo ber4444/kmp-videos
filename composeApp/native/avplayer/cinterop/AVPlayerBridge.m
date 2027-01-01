@@ -196,7 +196,9 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 @property (nonatomic, assign) CGPoint zoomOffset;
 // The pixels the player layer covers on screen, zoom included; zero until the
 // view is laid out in a window.
-@property (nonatomic, assign) CGSize resolutionCap;
+@property (nonatomic, assign) CGSize drawnPixels;
+// Called after drawnPixels has changed.
+@property (nonatomic, copy) void (^drawnPixelsChanged)(void);
 @end
 
 @implementation AVPlayerBridgeView
@@ -216,19 +218,17 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     );
     [CATransaction commit];
 
-    // Cap ABR to the pixels the picture is drawn at. Every tier has the
-    // picture's aspect, so a tier fits the aspect-fit layer exactly when it fits
-    // the picture inside it. AVPlayer has a display-size cap of its own, but
-    // before layout it measures the layer in points, which starts a 3x screen on
-    // the 160p tier; a cap set on the item replaces that guess.
+    // The bridge caps ABR by the pixels the picture is drawn at. AVPlayer has a
+    // display-size cap of its own, but before layout it measures the layer in points,
+    // which starts a 3x screen on the 160p tier; a cap set on the item replaces that guess.
     if (self.window == nil) return;
     CGFloat scale = self.traitCollection.displayScale;
     CGSize size = self.playerLayer.frame.size;
     if (scale <= 0 || size.width <= 0 || size.height <= 0) return;
-    CGSize cap = CGSizeMake(ceil(size.width * scale), ceil(size.height * scale));
-    if (CGSizeEqualToSize(cap, self.resolutionCap)) return;
-    self.resolutionCap = cap;
-    self.playerLayer.player.currentItem.preferredMaximumResolution = cap;
+    CGSize pixels = CGSizeMake(ceil(size.width * scale), ceil(size.height * scale));
+    if (CGSizeEqualToSize(pixels, self.drawnPixels)) return;
+    self.drawnPixels = pixels;
+    if (self.drawnPixelsChanged) self.drawnPixelsChanged();
 }
 @end
 
@@ -406,9 +406,47 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
 
 - (void)installItem:(AVPlayerItem *)item {
     // A view laid out before the item arrives has already measured the picture.
-    item.preferredMaximumResolution = self.playerView.resolutionCap;
+    [self capResolutionOfItem:item];
     self.itemGaveUp = NO;
     [self.player replaceCurrentItemWithPlayerItem:item];
+}
+
+- (void)capResolutionOfItem:(AVPlayerItem *)item {
+    CGSize pixels = self.playerView.drawnPixels;
+    CGSize cap = self.staysWithinPicture ? pixels : [AVPlayerBridge resolutionCapForPixels:pixels ladder:self.sourcePlaylist];
+    if (!CGSizeEqualToSize(cap, item.preferredMaximumResolution)) item.preferredMaximumResolution = cap;
+}
+
+- (void)setStaysWithinPicture:(BOOL)stays {
+    if (stays == _staysWithinPicture) return;
+    _staysWithinPicture = stays;
+    [self capResolutionOfItem:self.player.currentItem];
+}
+
+- (double)heightOfLargerTier {
+    CGSize pixels = self.playerView.drawnPixels;
+    CGSize tier = [AVPlayerBridge resolutionCapForPixels:pixels ladder:self.sourcePlaylist];
+    return tier.width > pixels.width || tier.height > pixels.height ? tier.height : 0;
+}
+
++ (CGSize)resolutionCapForPixels:(CGSize)pixels ladder:(NSString *)playlist {
+    if (playlist == nil || pixels.width <= 0 || pixels.height <= 0) return pixels;
+    static NSRegularExpression *resolution;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        resolution = [NSRegularExpression regularExpressionWithPattern:@"RESOLUTION=(\\d+)x(\\d+)" options:0 error:nil];
+    });
+    CGSize cap = CGSizeZero;
+    for (NSTextCheckingResult *match in [resolution matchesInString:playlist options:0 range:NSMakeRange(0, playlist.length)]) {
+        CGSize tier = CGSizeMake([playlist substringWithRange:[match rangeAtIndex:1]].doubleValue,
+                                 [playlist substringWithRange:[match rangeAtIndex:2]].doubleValue);
+        if (tier.width <= 0 || tier.height <= 0) continue;
+        // How much the tier is enlarged to fit the layer. One within 2 % of it fills it, as on Android.
+        CGFloat enlarged = MIN(pixels.width / tier.width, pixels.height / tier.height);
+        if (enlarged <= 1 / 0.98 && (cap.height == 0 || tier.height < cap.height)) cap = tier;
+    }
+    // Where even the best tier doesn't fill the picture, this rules none of them out.
+    return cap.height > 0 ? cap : pixels;
 }
 
 - (void)itemFailedToPlayToEnd:(NSNotification *)notification {
@@ -540,6 +578,13 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     }
     return bytes;
 }
+- (double)transferSeconds {
+    double seconds = 0;
+    for (AVPlayerItemAccessLogEvent *event in self.player.currentItem.accessLog.events) {
+        if (event.transferDuration > 0) seconds += event.transferDuration;
+    }
+    return seconds;
+}
 - (void)pause { [self.player pause]; }
 - (float)rate { return [self.player rate]; }
 - (BOOL)isWaitingToPlay {
@@ -645,6 +690,10 @@ static NSString *const ICSLadderScheme = @"apollo-ladder";
     // this black too.
     view.backgroundColor = UIColor.blackColor;
     [view.layer addSublayer:self.playerLayer];
+    __weak AVPlayerBridge *weakSelf = self;
+    view.drawnPixelsChanged = ^{
+        [weakSelf capResolutionOfItem:weakSelf.player.currentItem];
+    };
     self.playerView = view;
     return view;
 }

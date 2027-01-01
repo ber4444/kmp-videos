@@ -125,6 +125,28 @@ class SlowLinkMonitorTest {
         assertFalse(monitor.update(stalled(6_000, bufferedAhead = 2.9), ladder))
     }
 
+    /** Waiting on the audio-only tier, whose media AVPlayer doesn't count as loaded. */
+    private fun waitingForSound(nowMs: Long, bytesLoaded: Double) =
+        stalled(nowMs).copy(indicatedBitrate = 51_000.0, bytesLoaded = bytesLoaded)
+
+    @Test
+    fun soundThatHasComeInSinceTheStallIsPlayed() {
+        val monitor = SlowLinkMonitor()
+        monitor.update(playing(0), ladder)
+        assertFalse(monitor.update(waitingForSound(1_000, bytesLoaded = 900_000.0), ladder))
+        assertFalse(monitor.update(waitingForSound(3_000, bytesLoaded = 912_000.0), ladder), "one segment")
+        assertTrue(monitor.update(waitingForSound(5_000, bytesLoaded = 924_000.0), ladder))
+        assertFalse(monitor.update(waitingForSound(6_000, bytesLoaded = 936_000.0), ladder), "asked a second ago")
+    }
+
+    @Test
+    fun aVideoTierIsJudgedByItsBufferAlone() {
+        val monitor = SlowLinkMonitor()
+        monitor.update(playing(0), ladder)
+        monitor.update(stalled(1_000).copy(bytesLoaded = 900_000.0), ladder)
+        assertFalse(monitor.update(stalled(5_000).copy(bytesLoaded = 1_900_000.0), ladder))
+    }
+
     @Test
     fun aNewStallStartsItsOwnClock() {
         val monitor = SlowLinkMonitor()

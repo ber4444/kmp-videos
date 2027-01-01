@@ -1,21 +1,14 @@
 package com.livingpresence.inner.circle.squared
 
-import android.os.SystemClock
-import androidx.media3.common.Player
 import com.livingpresence.mediakit.ProbedRendition
-import kotlin.time.Duration.Companion.milliseconds
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * One look at the service player for [SoundOnlyFallback].
+ * One look at the player for [SoundOnlyFallback].
  *
  * @property soundOnly the audio-only rendition is loaded, not the ladder.
  * @property wantsToPlay the viewer hasn't paused.
  * @property bufferedAheadMs media loaded past the playhead.
- * @property estimate the player's own bandwidth estimate, in bits per second.
+ * @property estimate what the link carries, in bits per second, see [linkEstimate].
  */
 internal data class LinkSample(
     val nowMs: Long,
@@ -29,15 +22,15 @@ internal data class LinkSample(
 /**
  * Decides when the link is too slow for any picture, so that at least the sound plays on.
  *
- * AVPlayer does this by itself, on the ladder's audio-only tier. ExoPlayer drops that tier
- * next to video ones (see [BackgroundAudioPolicy]), so the least it can load is 160p. On a
+ * AVPlayer does this by itself, on the ladder's audio-only tier. ExoPlayer and hls.js drop that
+ * tier next to video ones, so the least they can load is 160p. On a
  * 250 kbps link that froze a concert, sound and all, for 2.5 s about every 9 s, for as long
  * as the link stayed slow (measured on a Pixel 7a, #167).
  *
  * **Down to sound:** the buffer has run low, and the player's downloads come in slower than
  * the lowest video tier plays. Both, because each alone is normal: any seek empties the
  * buffer, and a slow link with a full buffer may recover in time. A link that is down
- * altogether is [LostLinkPolicy]'s, and the swap needs an answer from the server anyway.
+ * altogether is another matter, and the swap needs an answer from the server anyway.
  *
  * **Back to video:** one video segment, timed ([measureLink]), came in with room to spare.
  * The estimate can't decide it, because the audio's downloads are 12 KB each. It only says
@@ -143,77 +136,28 @@ internal class SoundOnlyFallback(
     }
 }
 
-/** What there is to know about the link besides the player: its estimate, and a way to time it. */
-internal class LinkGauge(
-    /** Bits per second, from the player's bandwidth meter. */
-    val estimate: () -> Long,
-    /** Times one segment of the media playlist at a URL, as [measureLink] does. */
-    val measure: suspend (chunklistUrl: String) -> Double,
-)
-
-/**
- * Whether the screen's event plays only its sound because the link is too slow, for the player
- * screen to say so. Set from the service, as the screen can't tell it from a hidden one.
- */
-internal object SlowLinkSound {
-    private val state = MutableStateFlow(false)
-    val isOnly: StateFlow<Boolean> = state.asStateFlow()
-
-    fun set(soundOnly: Boolean) {
-        state.value = soundOnly
-    }
-}
-
-private val LOOK_PERIOD = 500.milliseconds
-
 internal val List<ProbedRendition>.lowestVideoTier: ProbedRendition?
     get() = filter { !it.isAudioOnly }.minByOrNull { it.bandwidthBitsPerSecond }
 
 /**
- * Feeds [fallback] from [player] and [link], and publishes its answer in [tooSlow], which
- * [swapper] follows. Suspends until cancelled. Call it on the player's thread.
- *
- * Nothing is measured while the screen isn't [seen]: it plays sound only as it is, and
- * is measured again once somebody looks.
- *
- * @param resolve resolves the ladder again. The tokens of a rendition that hasn't been loaded
- *   for a while may be dead, and measuring one of those would read as a slow link for ever.
+ * What the link carries, from the player's own estimate and its last segment. With a picture the
+ * lower of the two counts. On sound only it is the higher one: the player's estimate hardly
+ * moves with 12 KB segments, so a link that was fast again went unnoticed for a minute, while
+ * one of those that comes in at a video tier's rate, wait and all, is a sure sign.
  */
-internal suspend fun SoundOnlyFallback.follow(
-    player: Player,
-    swapper: BackgroundAudioSwapper,
-    seen: StateFlow<Boolean>,
-    tooSlow: MutableStateFlow<Boolean>,
-    link: LinkGauge,
-    resolve: suspend () -> LadderMediaSourceBuilder.ItemResult,
-    clock: () -> Long = SystemClock::elapsedRealtime,
-) {
-    try {
-        while (true) {
-            delay(LOOK_PERIOD)
-            val soundOnly = swapper.playsSoundOnly
-            if (soundOnly == null) {
-                takenOver()
-            } else if (seen.value) {
-                val measure = look(
-                    LinkSample(
-                        nowMs = clock(),
-                        soundOnly = soundOnly,
-                        wantsToPlay = player.playWhenReady,
-                        isPlaying = player.isPlaying,
-                        bufferedAheadMs = player.totalBufferedDuration,
-                        estimate = link.estimate(),
-                    ),
-                )
-                if (measure) {
-                    val rate = resolve().renditions?.lowestVideoTier?.let { link.measure(it.chunklistUri) } ?: 0.0
-                    linkMeasured(clock(), rate)
-                }
-            }
-            tooSlow.value = this.tooSlow
-            SlowLinkSound.set(this.tooSlow && soundOnly == true)
-        }
-    } finally {
-        SlowLinkSound.set(false)
+internal fun linkEstimate(ofPlayer: Long, segmentBytes: Long, tookMs: Long, soundOnly: Boolean): Long =
+    if (soundOnly) {
+        maxOf(ofPlayer, segmentBytes * 8_000 / tookMs.coerceAtLeast(1))
+    } else {
+        minOf(ofPlayer, segmentRate(segmentBytes, tookMs) ?: Long.MAX_VALUE)
     }
-}
+
+/**
+ * The rate a segment of [bytes] came in at, the wait for the server's answer included, or null
+ * if it is too small to tell, as those of the audio-only rendition are.
+ *
+ * The players' own estimates leave that wait out. An overloaded server that took a second to
+ * answer each request froze 160p five times in 35 s, on a link that looked good enough.
+ */
+internal fun segmentRate(bytes: Long, tookMs: Long): Long? =
+    if (bytes < 30_000) null else bytes * 8_000 / tookMs.coerceAtLeast(1)

@@ -6,12 +6,14 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceException
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Keeps the service player waiting through a lost connection, so that playback carries on
@@ -35,7 +37,8 @@ import java.util.concurrent.ConcurrentHashMap
  * - **An item that hasn't played yet.** Opened without a connection, it has no quality
  *   ladder, because resolving one takes the network. If it waited, it would come back as
  *   the plain stream. The error's Retry resolves the ladder again.
- * - **Any other error**, such as a refusal by the server. Waiting doesn't help there.
+ * - **Any other error**, such as a refusal by the server. Waiting doesn't help there. An
+ *   overloaded server's "not now" (503 and the like) is no refusal, and is waited out as well.
  *
  * Media3 asks for the retry limit as a load starts, before anything has gone wrong, so the
  * limit can't depend on the error. This sets none, and ends a load that shouldn't go on
@@ -68,14 +71,39 @@ internal class LostLinkPolicy : DefaultLoadErrorHandlingPolicy() {
         val delayMs = super.getRetryDelayMsFor(loadErrorInfo)
         // Media3 knows that another try can't help: a playlist that doesn't parse, say.
         if (delayMs == C.TIME_UNSET) return delayMs
-        if (itemHasPlayed && loadErrorInfo.exception.isLostLink) {
-            LostLink.lost()
+        val serverIsBusy = loadErrorInfo.exception.isServerBusy
+        if (itemHasPlayed && (serverIsBusy || loadErrorInfo.exception.isLostLink)) {
+            LostLink.lost(serverIsBusy)
             waitedFor.merge(loadErrorInfo.loadEventInfo.loadTaskId, 1, Int::plus)
+            // An overloaded server gets more time, and not all its viewers at once.
+            if (serverIsBusy) return delayMs.coerceAtLeast(1_000L).milliseconds.spreadOut().inWholeMilliseconds
             return delayMs.coerceAtMost(MAX_RETRY_DELAY_MS)
         }
         val limit = super.getMinimumLoadableRetryCount(loadErrorInfo.mediaLoadData.dataType)
         val failures = loadErrorInfo.errorCount - (waitedFor[loadErrorInfo.loadEventInfo.loadTaskId] ?: 0)
+        if (itemHasPlayed && failures > limit) LostLink.refused()
         return if (playerWaits && failures > limit) C.TIME_UNSET else delayMs
+    }
+
+    /**
+     * Media3 bars a tier that answered 500 or 503 for a minute. An overloaded server says that
+     * to every tier in turn, so an outage of 25 s left the viewer on 160p for the rest of the
+     * minute, on a link that carries 720p. The bar is still there, because one tier can fail by
+     * itself, and then the others have to play. It is so short because everything there is to
+     * load comes in at once when the server is back: barred for 15 s, 720p missed all of it, and
+     * the next 25 s played at 360p. With 1 s that still happened every other time. The last tier
+     * left is tried again 0.8 s after the others failed at the earliest, so they are free by then.
+     */
+    override fun getFallbackSelectionFor(
+        fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
+        loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
+    ): LoadErrorHandlingPolicy.FallbackSelection? {
+        val selection = super.getFallbackSelectionFor(fallbackOptions, loadErrorInfo) ?: return null
+        if (!loadErrorInfo.exception.isServerBusy) return selection
+        return LoadErrorHandlingPolicy.FallbackSelection(
+            selection.type,
+            selection.exclusionDurationMs.coerceAtMost(BUSY_EXCLUSION_MS),
+        )
     }
 
     /** A load finished, or was called off. Only a load that still fails says the link is lost. */
@@ -121,6 +149,9 @@ internal class LostLinkPolicy : DefaultLoadErrorHandlingPolicy() {
          * costs next to nothing, and the viewer waits this long after the connection is back.
          */
         const val MAX_RETRY_DELAY_MS = 2_000L
+
+        /** How long a tier is left alone after an overloaded server's answer. */
+        const val BUSY_EXCLUSION_MS = 500L
     }
 }
 
@@ -133,13 +164,34 @@ internal object LostLink {
     private val state = MutableStateFlow(false)
     val isLost: StateFlow<Boolean> = state.asStateFlow()
 
-    /** A load failed for want of a connection. Called on any thread. */
-    fun lost() {
+    /** While [isLost]: there is a connection, but the server said it can't answer now. */
+    @Volatile
+    var serverIsBusy: Boolean = false
+        private set
+
+    /**
+     * The server has refused a load as often as Media3 would let it: with a session token that
+     * has died, for one. The player goes on asking while it has something to play, 5 s apart by
+     * then, and fails at the first refusal after that. [LiveRecovery] needn't wait for it.
+     */
+    @Volatile
+    var isRefused: Boolean = false
+        private set
+
+    /** A load failed for want of a connection, or of a server with time for it. Called on any thread. */
+    fun lost(serverIsBusy: Boolean = false) {
+        this.serverIsBusy = serverIsBusy
         state.value = true
+    }
+
+    /** See [isRefused]. Called on any thread. */
+    fun refused() {
+        isRefused = true
     }
 
     /** That load got through after all, or was dropped. Called on any thread. */
     fun over() {
+        isRefused = false
         state.value = false
     }
 }
@@ -156,3 +208,11 @@ internal val Throwable.isLostLink: Boolean
             it.reason == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                 it.reason == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
         } ?: false
+
+/** Whether a load failed because the server is overloaded: it answered, with "try later". */
+internal val Throwable.isServerBusy: Boolean
+    get() = generateSequence(this) { it.cause }
+        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+        .firstOrNull()
+        ?.let { it.responseCode == 408 || it.responseCode == 429 || it.responseCode >= 500 }
+        ?: false

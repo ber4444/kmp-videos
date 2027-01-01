@@ -131,6 +131,8 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 // Bytes the current item has downloaded so far, from its access log. Starts again
 // from zero with each new item.
 - (double)bytesTransferred;
+// How many seconds those downloads took, without the time between them.
+- (double)transferSeconds;
 - (float)rate;
 // YES while the player should be playing but has no data to play, so it is frozen.
 // The rate can't tell: it keeps the requested speed through a stall.
@@ -171,9 +173,19 @@ typedef void (^PreviewFrameCallback)(UIImage * _Nullable image, NSError * _Nulla
 
 // Creates a clipping UIView hosting this bridge's playerLayer.
 // It automatically resizes the player layer to match its bounds and zoom, and
-// caps the item's preferredMaximumResolution to the pixels the layer covers, so
-// ABR never fetches a tier larger than the picture is drawn.
+// caps the item's preferredMaximumResolution by the pixels the layer covers (see
+// +resolutionCapForPixels:ladder:), so ABR fetches nothing larger than the picture needs.
 - (UIView *)createPlayerView;
+// The size of the smallest tier in [ladder], a multivariant playlist, that fills a picture
+// drawn over [pixels], or [pixels] if none does or there is no ladder. The same rule as
+// Android's ViewportTrackSelection. Capped at the pixels themselves, an iPhone held upright
+// got 360p on any link: it draws the picture 678 lines high, and 720p doesn't fit in that.
++ (CGSize)resolutionCapForPixels:(CGSize)pixels ladder:(nullable NSString *)ladder;
+// The height of that tier for the picture on screen, if the tier is larger than the picture
+// is drawn, or else 0. Only then does staysWithinPicture make a difference.
+- (double)heightOfLargerTier;
+// YES for no tier larger than the picture is drawn, for a link that has no room for one.
+@property (nonatomic, assign) BOOL staysWithinPicture;
 
 // Offsets are fractions of the viewport, independent of Compose pixels / UIKit points.
 - (void)setVideoZoomScale:(float)scale offsetX:(float)offsetX offsetY:(float)offsetY;

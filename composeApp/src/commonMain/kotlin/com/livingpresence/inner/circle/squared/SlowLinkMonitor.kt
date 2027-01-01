@@ -22,6 +22,12 @@ internal enum class SlowLinkNotice(val text: String?) {
      */
     RECONNECTING("Connection lost, reconnecting"),
 
+    /** The server answers that it can't serve the stream now, and the app keeps trying. */
+    SERVER_BUSY("The video server is overloaded, trying again"),
+
+    /** The server answers, but the live event's playlist has stopped growing ([LivePulse]). */
+    STANDS_STILL("No new video from the event right now. Waiting for more."),
+
     /** [GiveUpRecovery] has stopped trying. Also for a stream that never loaded. */
     STOPPED("Couldn't load the stream. Press Play to try again."),
 }
@@ -40,6 +46,7 @@ internal enum class SlowLinkNotice(val text: String?) {
  * @property indicatedBitrate the declared `BANDWIDTH` of the variant AVPlayer last
  * switched to, or 0 or less while unknown, as it always is on Android.
  * @property bufferedAheadSeconds media loaded past the playhead, in seconds.
+ * @property bytesLoaded everything the item has downloaded. Only iOS needs it, and gives it.
  */
 internal data class PlayerSample(
     val nowMs: Long,
@@ -49,6 +56,7 @@ internal data class PlayerSample(
     val videoFrameRate: Float,
     val indicatedBitrate: Double,
     val bufferedAheadSeconds: Double,
+    val bytesLoaded: Double = 0.0,
 )
 
 /**
@@ -73,6 +81,8 @@ internal class SlowLinkMonitor(
     private val resumeAfterMs: Long = 1_500,
     private val resumeBufferSeconds: Double = 3.0,
     private val resumeSpacingMs: Long = 5_000,
+    /** Some 3 s of the audio-only tier. */
+    private val resumeSoundBytes: Double = 20_000.0,
 ) {
     /** The notice to show after the last [update]. */
     var notice: SlowLinkNotice = SlowLinkNotice.NONE
@@ -81,6 +91,7 @@ internal class SlowLinkMonitor(
     private var hasPlayed = false
     private var soundOnly = false
     private var stalledSinceMs: Long? = null
+    private var bytesAtStall = 0.0
     private var lastResumeMs: Long? = null
 
     /**
@@ -102,7 +113,12 @@ internal class SlowLinkMonitor(
         // The first load has a spinner of its own, so a stall counts only once
         // something has played.
         val stalled = sample.wantsToPlay && sample.isStalled && hasPlayed
-        if (!stalled) stalledSinceMs = null else if (stalledSinceMs == null) stalledSinceMs = sample.nowMs
+        if (!stalled) {
+            stalledSinceMs = null
+        } else if (stalledSinceMs == null) {
+            stalledSinceMs = sample.nowMs
+            bytesAtStall = sample.bytesLoaded
+        }
         val stalledForMs = stalledSinceMs?.let { sample.nowMs - it }
 
         notice = when {
@@ -114,9 +130,16 @@ internal class SlowLinkMonitor(
 
         val resume = stalledForMs != null &&
             stalledForMs >= resumeAfterMs &&
-            sample.bufferedAheadSeconds >= resumeBufferSeconds &&
+            (sample.bufferedAheadSeconds >= resumeBufferSeconds || soundHasCome(sample)) &&
             lastResumeMs.let { it == null || sample.nowMs - it >= resumeSpacingMs }
         if (resume) lastResumeMs = sample.nowMs
         return resume
     }
+
+    /**
+     * AVPlayer gives the audio-only tier's media as not loaded, so what has come in since the
+     * stall has to tell. Left to itself, it waited 20 s at the live edge with the sound there.
+     */
+    private fun soundHasCome(sample: PlayerSample) =
+        soundOnly && sample.bytesLoaded - bytesAtStall >= resumeSoundBytes
 }

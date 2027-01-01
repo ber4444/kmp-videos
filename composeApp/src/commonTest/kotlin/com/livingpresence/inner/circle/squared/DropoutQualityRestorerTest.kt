@@ -17,17 +17,37 @@ class DropoutQualityRestorerTest {
         var nowMs = 0L
         var reloads = 0
         var measurements = 0
+        var serverRefuses = false
+        var refusals = 0
 
         /** What a measurement of the link finds, a second after it is asked for. */
         var linkBps = 0.0
         private var answerAtMs: Long? = null
 
-        /** Plays for [ms] at 4 Hz, downloading at [bps] (0 for a cut link). */
-        fun play(ms: Long, tier: Double, bps: Double, stalled: Boolean = false, bufferAhead: Double = 10.0) {
+        /** The end of a live event, in seconds. Null for a recording. */
+        var liveEdge: Double? = null
+        var transferSeconds = 0.0
+
+        /** The best tier AVPlayer may load. */
+        var highestTier = Double.MAX_VALUE
+
+        /**
+         * Plays for [ms] at 4 Hz, downloading at [bps] (0 for a cut link). With a full buffer
+         * that is what the tier takes, however fast the link: that is [link], if given.
+         */
+        fun play(
+            ms: Long,
+            tier: Double,
+            bps: Double,
+            stalled: Boolean = false,
+            bufferAhead: Double = 10.0,
+            link: Double? = null,
+        ) {
             val end = nowMs + ms
             while (nowMs < end) {
                 nowMs += 250
                 bytes += bps / 8.0 / 4.0
+                if (link != null) transferSeconds += bps / 4.0 / link
                 val sample = PlayerSample(
                     nowMs = nowMs,
                     wantsToPlay = true,
@@ -41,10 +61,15 @@ class DropoutQualityRestorerTest {
                     answerAtMs = null
                     restorer.linkMeasured(linkBps)
                 }
-                when (restorer.update(sample, bytes, lowestVideoTier = 288_000.0)) {
-                    RestoreStep.RELOAD -> {
+                val step = restorer.update(sample, bytes, lowestVideoTier = 288_000.0, transferSeconds, liveEdge, highestTier)
+                when (step) {
+                    RestoreStep.RELOAD -> if (serverRefuses) {
+                        refusals += 1
+                        restorer.notReloaded(nowMs)
+                    } else {
                         reloads += 1
                         bytes = 0.0
+                        transferSeconds = 0.0
                     }
                     RestoreStep.MEASURE_LINK -> {
                         measurements += 1
@@ -67,6 +92,81 @@ class DropoutQualityRestorerTest {
         assertEquals(1, driver.reloads)
         driver.play(30_000, p360, bps = 3_000_000.0)
         assertEquals(1, driver.reloads, "one reload per dropout")
+    }
+
+    @Test
+    fun aServerWithoutTimeForTheReloadIsAskedAgain() {
+        val driver = Driver(DropoutQualityRestorer())
+        driver.play(10_000, p720, bps = 3_000_000.0)
+        driver.play(20_000, p720, bps = 0.0)
+        driver.serverRefuses = true
+        driver.play(20_000, p360, bps = 3_000_000.0)
+        assertEquals(2, driver.refusals, "after 5 s, and 10 s later")
+        assertEquals(0, driver.reloads)
+
+        driver.serverRefuses = false
+        driver.play(11_000, p360, bps = 3_000_000.0)
+        assertEquals(1, driver.reloads)
+    }
+
+    /** A live event as it goes on: the edge moves every 2 s, and the buffer is always full. */
+    private fun Driver.playLive(ms: Long, tier: Double, link: Double) = repeat((ms / 2_000).toInt()) {
+        liveEdge = (liveEdge ?: 300.0) + 2.0
+        play(2_000, tier, bps = tier, bufferAhead = 5.0, link = link)
+    }
+
+    @Test
+    fun atTheLiveEdgeTheSpeedOfTheLinkCountsNotThatOfTheEvent() {
+        val driver = Driver(DropoutQualityRestorer())
+        driver.playLive(10_000, p720, link = 300_000_000.0)
+        driver.play(11_000, p720, bps = 0.0)
+        driver.playLive(12_000, p360, link = 300_000_000.0)
+        assertEquals(1, driver.reloads)
+    }
+
+    @Test
+    fun atTheLiveEdgeALinkTooSlowForTheLostTierIsLeftAlone() {
+        val driver = Driver(DropoutQualityRestorer())
+        driver.playLive(10_000, p720, link = 3_000_000.0)
+        driver.play(11_000, p720, bps = 0.0)
+        driver.playLive(58_000, p360, link = 1_200_000.0)
+        assertEquals(0, driver.reloads)
+    }
+
+    @Test
+    fun aTierTakenFromAVPlayerOnPurposeIsNotReloadedFor() {
+        val driver = Driver(DropoutQualityRestorer())
+        driver.playLive(10_000, p720, link = 2_000_000.0)
+        driver.play(3_000, p720, bps = 0.0) // between two segments, which looks like a cut
+        driver.highestTier = p360
+        driver.playLive(20_000, p360, link = 2_000_000.0)
+        driver.highestTier = Double.MAX_VALUE
+        driver.playLive(20_000, p360, link = 2_000_000.0)
+        assertEquals(0, driver.reloads)
+    }
+
+    @Test
+    fun aDropoutBelowTheHighestTierAllowedIsStillMadeUpFor() {
+        val driver = Driver(DropoutQualityRestorer())
+        driver.highestTier = p360
+        driver.playLive(10_000, p360, link = 2_000_000.0)
+        driver.play(11_000, p360, bps = 0.0)
+        driver.playLive(12_000, p160, link = 2_000_000.0)
+        assertEquals(1, driver.reloads)
+    }
+
+    @Test
+    fun anEventThatStandsStillIsNotReloadedBeforeItGoesOn() {
+        val driver = Driver(DropoutQualityRestorer())
+        driver.linkBps = 300_000_000.0
+        driver.playLive(10_000, p720, link = 300_000_000.0)
+        // Nothing new to load, and then AVPlayer steps down and plays the end of the event again.
+        driver.play(5_000, p720, bps = 0.0)
+        driver.play(8_000, audio, bps = audio, link = 300_000_000.0)
+        assertEquals(0, driver.measurements)
+        assertEquals(0, driver.reloads, "a fresh item would run dry at once")
+        driver.playLive(12_000, audio, link = 300_000_000.0)
+        assertEquals(1, driver.reloads)
     }
 
     @Test

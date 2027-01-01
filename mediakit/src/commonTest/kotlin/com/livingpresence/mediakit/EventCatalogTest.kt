@@ -512,4 +512,25 @@ class EventCatalogTest {
         assertEquals(listOf(3, 1), events)
         assertEquals(2, attempts.getValue(2))
     }
+
+    @Test
+    fun loadEvents_keepsAnEventTheServerCannotAnswerForNow() = runTest {
+        var overloaded = false
+        var gone = false
+        val (catalog, _) = catalog(cacheTtl = Duration.ZERO) { url ->
+            when {
+                gone && url.contains("event2") -> HttpStatusCode.NotFound to "404"
+                overloaded && url.contains("event2") -> HttpStatusCode.ServiceUnavailable to "busy"
+                url.contains("event") -> HttpStatusCode.OK to boundedChunklist(4, live = false)
+                else -> HttpStatusCode.NotFound to "404"
+            }
+        }
+        assertEquals(listOf(3, 2, 1), catalog.loadEvents().map { it.eventNumber })
+
+        overloaded = true
+        assertEquals(listOf(3, 2, 1), catalog.loadEvents().map { it.eventNumber })
+
+        gone = true
+        assertEquals(listOf(3, 1), catalog.loadEvents().map { it.eventNumber })
+    }
 }

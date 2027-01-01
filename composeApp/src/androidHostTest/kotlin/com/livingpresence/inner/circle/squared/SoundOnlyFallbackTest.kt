@@ -156,6 +156,21 @@ class SoundOnlyFallbackTest {
         assertFalse(fallback.tooSlow)
     }
 
+    @Test
+    fun theWaitForAnAnswerCountsAndSoundSaysNothing() {
+        assertEquals(256_000, segmentRate(bytes = 96_000, tookMs = 3_000), "2 s of 160p that took 3 s")
+        assertEquals(null, segmentRate(bytes = 12_000, tookMs = 1_000))
+        assertEquals(768_000_000, segmentRate(bytes = 96_000, tookMs = 0))
+    }
+
+    @Test
+    fun soundThatComesInQuicklyShowsALinkThatIsFastAgain() {
+        fun estimate(tookMs: Long, soundOnly: Boolean) = linkEstimate(419_000, 13_724, tookMs, soundOnly)
+        assertEquals(2_287_333, estimate(tookMs = 48, soundOnly = true))
+        assertEquals(419_000, estimate(tookMs = 1_270, soundOnly = true), "still slow")
+        assertEquals(419_000, estimate(tookMs = 48, soundOnly = false), "too small to say anything of a picture")
+    }
+
     private companion object {
         /** Too slow for 160p, which takes about 356 kbps however it is declared. */
         const val SLOW = 250_000L
