@@ -13,6 +13,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.test.utils.FakeMediaSourceFactory
 import androidx.media3.test.utils.TestExoPlayerBuilder
@@ -29,6 +30,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -108,6 +110,19 @@ class LostLinkPolicyTest {
         play("event:7")
 
         assertEquals(5_000, retryDelay(refused(), errorCount = 12))
+    }
+
+    @Test
+    fun aRefusalThatLastsIsKnownBeforeThePlayerFails() {
+        play("event:7")
+
+        retryDelay(refused(), errorCount = 3)
+        assertFalse(LostLink.isRefused, "it may still be a hiccup")
+        retryDelay(refused(), errorCount = 4)
+        assertTrue(LostLink.isRefused)
+
+        policy.onLoadTaskConcluded(1)
+        assertFalse(LostLink.isRefused, "the stream was loaded again")
     }
 
     @Test
@@ -196,6 +211,33 @@ class LostLinkPolicyTest {
         assertFalse(IOException("the disk is full").isLostLink)
     }
 
+    @Test
+    fun aTierAnOverloadedServerRefusedIsSoonTriedAgain() {
+        assertEquals(500L, exclusionMs(answer(503)))
+        assertEquals(500L, exclusionMs(answer(500)))
+    }
+
+    @Test
+    fun aTierThatIsGoneIsLeftAloneForAsLongAsMedia3Says() {
+        assertEquals(DefaultLoadErrorHandlingPolicy.DEFAULT_TRACK_EXCLUSION_MS, exclusionMs(answer(404)))
+    }
+
+    @Test
+    fun theLastTierLeftIsNeverBarred() {
+        assertNull(exclusionMs(answer(503), excludedTiers = 2))
+    }
+
+    /** How long the policy bars one of three tiers after [error], or null if it doesn't. */
+    private fun exclusionMs(error: IOException, excludedTiers: Int = 0): Long? = policy.getFallbackSelectionFor(
+        LoadErrorHandlingPolicy.FallbackOptions(
+            /* numberOfLocations = */ 1,
+            /* numberOfExcludedLocations = */ 0,
+            /* numberOfTracks = */ 3,
+            /* numberOfExcludedTracks = */ excludedTiers,
+        ),
+        loadError(error, errorCount = 1),
+    )?.exclusionDurationMs
+
     /** Opens the event, plays it, and has it wait for media, as it does once its buffer is empty. */
     private fun playThenWait() {
         play("event:7")
@@ -215,13 +257,14 @@ class LostLinkPolicyTest {
         player.play()
     }
 
-    private fun retryDelay(error: IOException, errorCount: Int): Long = policy.getRetryDelayMsFor(
-        LoadErrorHandlingPolicy.LoadErrorInfo(
-            LoadEventInfo.Builder(/* loadTaskId = */ 1, SPEC, /* elapsedRealtimeMs = */ 0).build(),
-            MediaLoadData(C.DATA_TYPE_MEDIA),
-            error,
-            errorCount,
-        ),
+    private fun retryDelay(error: IOException, errorCount: Int): Long =
+        policy.getRetryDelayMsFor(loadError(error, errorCount))
+
+    private fun loadError(error: IOException, errorCount: Int) = LoadErrorHandlingPolicy.LoadErrorInfo(
+        LoadEventInfo.Builder(/* loadTaskId = */ 1, SPEC, /* elapsedRealtimeMs = */ 0).build(),
+        MediaLoadData(C.DATA_TYPE_MEDIA),
+        error,
+        errorCount,
     )
 
     private fun offline(): IOException = httpError(UnknownHostException("no network"))
@@ -235,8 +278,10 @@ class LostLinkPolicyTest {
             HttpDataSource.HttpDataSourceException.TYPE_OPEN,
         )
 
-    private fun refused(): IOException =
-        HttpDataSource.InvalidResponseCodeException(404, "Not Found", null, emptyMap(), SPEC, ByteArray(0))
+    private fun refused(): IOException = answer(404)
+
+    private fun answer(status: Int): IOException =
+        HttpDataSource.InvalidResponseCodeException(status, null, null, emptyMap(), SPEC, ByteArray(0))
 
     private companion object {
         val SPEC = DataSpec(Uri.parse("https://streams.example/event7/media_1.ts"))

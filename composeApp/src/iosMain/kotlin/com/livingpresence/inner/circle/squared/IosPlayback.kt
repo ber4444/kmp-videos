@@ -115,6 +115,12 @@ internal class IosPlayback(
 
     // Short dropouts: AVPlayer steps down a tier and is slow to climb back (#182).
     private val qualityRestorer = DropoutQualityRestorer()
+
+    // An upright iPhone draws the picture a little smaller than 720p.
+    private val largerTierRoom = LargerTierRoom()
+
+    /** The declared rate of the best tier AVPlayer may load, or null while it may load any. */
+    private var highestTier: Double? = null
     private val clockStart = TimeSource.Monotonic.markNow()
 
     // A recording has no length either until it has loaded, so that alone isn't live (#212).
@@ -125,16 +131,40 @@ internal class IosPlayback(
     private val behindLive = BehindLive()
     private var lastBehindLiveSeconds: Double? by mutableStateOf(null)
 
+    /** The ladder AVPlayer has now. Null for the plain stream, also once [renditions] are known. */
+    private var playedRenditions: List<ProbedRendition>? = null
+    private val ladderUpgrade = LadderUpgrade()
+
+    // The feed knows a live event for one before AVPlayer has loaded anything of it.
+    private val mayBeLive: Boolean
+        get() = isLive || PublishedFeed.findByStreamUrl(url)?.isLive == true
+    private val pulse = LivePulse(
+        url = url,
+        isLive = { mayBeLive },
+        clock = { clockStart.elapsedNow().inWholeMilliseconds },
+        fetch = { askForFreshPlaylist(it) },
+    )
+
     // Longer dropouts: AVPlayer gives up, and the stream has to be loaded again.
     private val recovery = GiveUpRecovery(
         BridgeGiveUpPlayer(bridge) {
-            // An event opened without a connection has found no ladder, and would play
-            // on as plain 720p, with no lower tier for a slow link and no captions.
-            val found = renditions ?: withTimeoutOrNull(LADDER_WAIT) { resolveRenditions(url) }
+            // Always resolved afresh: a restarted server doesn't know the old links' session
+            // tokens any more, and answers 404 to them for good. An event opened without a
+            // connection has no ladder at all yet, and would play on as plain 720p.
+            val found = withTimeoutOrNull(LADDER_WAIT) { resolveRenditions(url) } ?: renditions
             renditions = found
+            playedRenditions = found
             found?.let { iosLadderPlaylist(it) }
         },
-        askForStream = { askForFreshStream(url) },
+        askForStream = pulse::ask,
+        retryDelays = {
+            if (mayBeLive) GiveUpRecovery.LIVE_RETRY_DELAYS else GiveUpRecovery.RECORDING_RETRY_DELAYS
+        },
+        maxReloads = {
+            if (mayBeLive) GiveUpRecovery.LIVE_MAX_RELOADS else GiveUpRecovery.RECORDING_MAX_RELOADS
+        },
+        spread = { it.spreadOut() },
+        graceMs = { if (mayBeLive) GiveUpRecovery.LIVE_GRACE_MS else GiveUpRecovery.RECORDING_GRACE_MS },
     )
 
     /**
@@ -305,6 +335,7 @@ internal class IosPlayback(
             val found = withTimeoutOrNull(LADDER_WAIT) { ladder.await() }
             // Set before anything plays: coming back from the audio needs it.
             found?.let { renditions = it }
+            playedRenditions = found
             val playlist = found?.let { iosLadderPlaylist(it) }
             // Only with a ladder to come back to, once somebody can see the video.
             val audio = if (audioOnly && !seen.value && playlist != null) found.audioOnlyUrl() else null
@@ -344,6 +375,7 @@ internal class IosPlayback(
             val fresh = withTimeoutOrNull(LADDER_WAIT) { resolveRenditions(url) }
             currentCoroutineContext().ensureActive()
             fresh?.let { renditions = it }
+            playedRenditions = renditions
             println("player: back on screen; playing the ladder")
             // A failed resolution goes back to the ladder it had. If its tokens have gone
             // stale, the give-up recovery loads it afresh. Playback that started audio only
@@ -408,6 +440,7 @@ internal class IosPlayback(
             videoFrameRate = bridge.videoFrameRate(),
             indicatedBitrate = bridge.indicatedBitRate(),
             bufferedAheadSeconds = bridge.secondsBufferedAhead(),
+            bytesLoaded = bridge.bytesTransferred(),
         )
         // The background's audio-only item plays sound only by design, not for a
         // slow link, and would leave "sound only" up for a moment on return.
@@ -419,36 +452,79 @@ internal class IosPlayback(
             bridge.playImmediately()
         }
         restoreQuality(sample)
-        val notice = when (recovery.state) {
-            RecoveryState.IDLE -> slowLink.notice
-            RecoveryState.RECONNECTING -> SlowLinkNotice.RECONNECTING
-            RecoveryState.STOPPED -> SlowLinkNotice.STOPPED
-        }
+        followLinkRoom(nowMs)
+        upgradeLadder(sample)
+        val notice = recovery.notice ?: slowLink.notice
         if (notice != slowLinkNotice) {
             println("player: slow link notice ${slowLinkNotice.name} -> ${notice.name}")
             slowLinkNotice = notice
         }
     }
 
+    /**
+     * Reloads for the tier a dropout has cost, but only with a whole ladder fresh from the server.
+     * One that can't serve that now won't serve the new item either, and the reload throws away
+     * all that is loaded.
+     */
+    private suspend fun reloadForQuality() {
+        val found = withTimeoutOrNull(LADDER_WAIT) { resolveRenditions(url) }
+        if (found == null || found.size < renditions.orEmpty().size) {
+            qualityRestorer.notReloaded(clockStart.elapsedNow().inWholeMilliseconds)
+            return
+        }
+        // The viewer may have paused meanwhile, and a reload plays.
+        if (!mayRestoreQuality() || bridge.rate() == 0f) return
+        println("player: the link is fast again after a dropout; reloading for the tier it had")
+        renditions = found
+        playedRenditions = found
+        bridge.reloadWithLadder(iosLadderPlaylist(found))
+    }
+
+    /** Loads a ladder with a lower tier, if playback has frozen without one: see [LadderUpgrade]. */
+    private fun upgradeLadder(sample: PlayerSample) {
+        fun mayUpgrade() = streamsLadder && recovery.state == RecoveryState.IDLE && !bridge.isAudioOnly()
+        if (!mayUpgrade() || !ladderUpgrade.look(sample.nowMs, bridge.isStalled(), playedRenditions)) return
+        scope.launch {
+            val found = withTimeoutOrNull(LADDER_WAIT) { resolveRenditions(url) }
+            if (!found.canStepDown || !LadderUpgrade.waitForFreeze { bridge.isStalled() }) return@launch
+            if (playedRenditions.canStepDown || !mayUpgrade()) return@launch
+            renditions = found
+            playedRenditions = found
+            bridge.reloadWithLadder(found?.let { iosLadderPlaylist(it) })
+        }
+    }
+
+    /** Lets AVPlayer load a tier larger than the picture only while the link has room for it. */
+    private fun followLinkRoom(nowMs: Long) {
+        if (!mayRestoreQuality()) return
+        val height = bridge.heightOfLargerTier().toInt()
+        val (larger, smaller) = renditions.orEmpty().filter { !it.isAudioOnly }.partition { it.height >= height }
+        val tier = larger.minByOrNull { it.height }.takeIf { height > 0 && smaller.isNotEmpty() }
+        val hasRoom = tier == null ||
+            largerTierRoom.look(nowMs, qualityRestorer.linkBitsPerSecond(), tier.bandwidthBitsPerSecond)
+        bridge.staysWithinPicture = !hasRoom
+        highestTier = if (hasRoom) null else smaller.maxOf { it.bandwidthBitsPerSecond }.toDouble()
+    }
+
+    // Only a streamed ladder has a higher tier to go back to, and only while
+    // nothing else is reloading the item.
+    private fun mayRestoreQuality() =
+        streamsLadder && recovery.state == RecoveryState.IDLE && !bridge.isAudioOnly()
+
     private fun restoreQuality(sample: PlayerSample) {
-        // Only a streamed ladder has a higher tier to go back to, and only while
-        // nothing else is reloading the item.
-        val mayRestoreQuality = streamsLadder &&
-            recovery.state == RecoveryState.IDLE &&
-            !bridge.isAudioOnly()
-        if (!mayRestoreQuality) return
+        if (!mayRestoreQuality()) return
         val videoTiers = renditions.orEmpty().filter { !it.isAudioOnly }.sortedBy { it.bandwidthBitsPerSecond }
         val step = qualityRestorer.update(
             sample,
             bridge.bytesTransferred(),
             lowestVideoTier = videoTiers.firstOrNull()?.bandwidthBitsPerSecond?.toDouble(),
+            transferSeconds = bridge.transferSeconds(),
+            liveEdge = bridge.liveEdge().takeUnless { it.isNaN() },
+            highestTier = highestTier ?: Double.MAX_VALUE,
         )
         when (step) {
             RestoreStep.NONE -> Unit
-            RestoreStep.RELOAD -> {
-                println("player: the link is fast again after a dropout; reloading for the tier it had")
-                bridge.reloadWithLadder(null)
-            }
+            RestoreStep.RELOAD -> scope.launch { reloadForQuality() }
             // Next to the player, on a client of its own: a connection from before the
             // dropout may be dead. The second tier's segments are big enough to time.
             RestoreStep.MEASURE_LINK -> scope.launch {
@@ -539,12 +615,12 @@ private class BridgeGiveUpPlayer(
  * can stay dead for a long time after the network is back, and a cached copy would
  * answer without any network at all.
  */
-private suspend fun askForFreshStream(url: String): StreamAnswer {
+private suspend fun askForFreshPlaylist(url: String): PlaylistReply {
     val client = HttpClient(Darwin) {
         engine { configureRequest { setCachePolicy(NSURLRequestReloadIgnoringLocalCacheData) } }
     }
     return try {
-        client.askForStream(url)
+        client.askForPlaylist(url)
     } finally {
         client.close()
     }

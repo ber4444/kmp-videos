@@ -19,8 +19,9 @@ import kotlin.time.TimeSource
  *
  * For [DropoutQualityRestorer] on the audio-only tier, where the player's own downloads
  * can't tell (#201). They are 12 KB each and spend nearly all their time waiting for the
- * answer, so the clock here starts once the answer does. A segment with a picture is big
- * enough for the transfer itself to show. [timeout] bounds what this takes from the player
+ * answer. A segment with a picture is big enough for the transfer itself to show. The wait for
+ * the answer counts, because the player has to wait as well: with it left out, an overloaded
+ * server that answers after seconds looked like a fast link. [timeout] bounds what this takes from the player
  * on a link that turns out to be slow.
  */
 internal suspend fun HttpClient.measureLink(chunklistUrl: String, timeout: Duration = 3.seconds): Double = try {
@@ -34,19 +35,21 @@ internal suspend fun HttpClient.measureLink(chunklistUrl: String, timeout: Durat
     0.0
 }
 
-private suspend fun HttpClient.timeDownload(url: String): Double = prepareGet(url).execute { response ->
-    if (!response.status.isSuccess()) return@execute 0.0
+private suspend fun HttpClient.timeDownload(url: String): Double {
     val started = TimeSource.Monotonic.markNow()
-    val body = response.bodyAsChannel()
-    val chunk = ByteArray(16 * 1024)
-    var bytes = 0L
-    while (true) {
-        val read = body.readAvailable(chunk)
-        if (read < 0) break
-        bytes += read
+    return prepareGet(url).execute { response ->
+        if (!response.status.isSuccess()) return@execute 0.0
+        val body = response.bodyAsChannel()
+        val chunk = ByteArray(16 * 1024)
+        var bytes = 0L
+        while (true) {
+            val read = body.readAvailable(chunk)
+            if (read < 0) break
+            bytes += read
+        }
+        val seconds = started.elapsedNow().inWholeMicroseconds / 1_000_000.0
+        if (bytes == 0L) 0.0 else bytes * 8 / seconds.coerceAtLeast(0.001)
     }
-    val seconds = started.elapsedNow().inWholeMicroseconds / 1_000_000.0
-    if (bytes == 0L) 0.0 else bytes * 8 / seconds.coerceAtLeast(0.001)
 }
 
 /** The last segment in this media playlist, which is at [playlistUrl]. Null if it lists none. */

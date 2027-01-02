@@ -29,6 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
 import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -57,6 +58,10 @@ class PlayerScreenStreamTest {
 
     @Before
     fun setUp() {
+        // Robolectric moves the clock on by 15 ms for every frame anything draws, so enough
+        // of them ran out the grace period on CI. Held, only [pass] moves it.
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         PublishedFeed.publish(
             listOf(EventInfo(eventNumber = 7, isLive = false, durationMs = 3_600_000, title = "Spring concert", streamUrl = EVENT)),
         )
@@ -97,7 +102,10 @@ class PlayerScreenStreamTest {
         return controller
     }
 
-    private fun pass(seconds: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds).plusMillis(50))
+    /** In small steps, as a held frame is drawn only when the clock stops after it is due. */
+    private fun pass(seconds: Int) = repeat(seconds * 20 + 1) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+    }
 
     @Test
     fun anActivityDestroyedWithinTheGracePeriodStillDropsToAudio() {

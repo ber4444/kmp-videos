@@ -53,7 +53,8 @@ internal fun screenStart(now: NowPlaying, mediaId: String?): ScreenStart = when 
     mediaId == null || now.mediaId != mediaId -> ScreenStart.Fresh
     now.playbackState == Player.STATE_BUFFERING || now.playbackState == Player.STATE_READY ->
         ScreenStart.Continue(resumePositionMs(now))
-    now.playbackState == Player.STATE_IDLE && now.errorCode in CARRY_ON_ERROR_CODES ->
+    now.playbackState == Player.STATE_IDLE &&
+        (now.errorCode in CARRY_ON_ERROR_CODES || (now.isLive && now.errorCode in LIVE_CARRY_ON_ERROR_CODES)) ->
         ScreenStart.Recover(resumePositionMs(now))
     else -> ScreenStart.Fresh
 }
@@ -75,6 +76,16 @@ private val CARRY_ON_ERROR_CODES = setOf(
     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
     PlaybackException.ERROR_CODE_TIMEOUT,
     PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
+)
+
+/**
+ * For a live event also what a server under load answers with, or a playlist that has stopped
+ * growing ends in. [LiveRecovery] loads the event again by itself then, perhaps many times,
+ * and someone who had gone back an hour mustn't be thrown to the live edge by it.
+ */
+private val LIVE_CARRY_ON_ERROR_CODES = setOf(
+    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+    PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
 )
 
 /**

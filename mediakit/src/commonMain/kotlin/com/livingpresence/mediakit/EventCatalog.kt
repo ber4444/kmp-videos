@@ -37,6 +37,10 @@ import kotlin.time.TimeSource
  * single network blip doesn't drop a tile. A genuinely-missing event (4xx) is
  * *not* retried — it is excluded on the first attempt.
  *
+ * An event that was there on the last load and can't be checked now stays in the list. An
+ * overloaded server leaves requests unanswered, and the event everybody is watching must
+ * not vanish from the gallery because of it.
+ *
  * @param httpClient The Ktor client used for playlist probes.
  * @param config SDK config; controls the event-number range and URL layout.
  * @param maxConcurrency Bounds concurrent probes to avoid hammering the server
@@ -134,7 +138,7 @@ public class EventCatalog(
     /**
      * Probe a single event, retrying transient failures up to [maxProbeAttempts]
      * times. A 4xx "missing" outcome short-circuits to null without retrying.
-     * Exhausted retries also exclude the tile.
+     * Exhausted retries exclude the tile, unless the last load found the event.
      */
     private suspend fun probeEventWithRetry(eventNumber: Int): EventInfo? {
         val outcome = probe.probeWithRetry(
@@ -142,7 +146,11 @@ public class EventCatalog(
             maxAttempts = maxProbeAttempts,
             backoff = retryBackoff,
         )
-        return (outcome as? ProbeOutcome.Found)?.let { eventInfo(eventNumber, it) }
+        return when (outcome) {
+            is ProbeOutcome.Found -> eventInfo(eventNumber, outcome)
+            ProbeOutcome.Missing -> null
+            ProbeOutcome.Transient -> cached?.firstOrNull { it.eventNumber == eventNumber }
+        }
     }
 
     private fun eventInfo(eventNumber: Int, found: ProbeOutcome.Found): EventInfo =

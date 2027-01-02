@@ -19,8 +19,10 @@ import com.livingpresence.mediakit.RenditionTier
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.js.Js
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withTimeoutOrNull
+import org.w3c.dom.HTMLElement
 import org.w3c.dom.HTMLImageElement
 import org.w3c.dom.HTMLVideoElement
 import kotlinx.browser.document
@@ -37,49 +39,19 @@ function createBlobUrl(text, mimeType) {
 internal external fun createBlobUrl(text: String, mimeType: String): String
 
 @JsFun("""
-function attachHlsWithAbr(videoElement, hlsUrl, nativeUrl) {
-    if (window.Hls && window.Hls.isSupported()) {
-        var hls = new window.Hls({
-            capLevelToPlayerSize: true
-        });
-        hls.loadSource(hlsUrl);
-        hls.attachMedia(videoElement);
-        hls.on(window.Hls.Events.MANIFEST_PARSED, function() {
-            videoElement.play().catch(function(){});
-        });
-        return hls;
-    } else if (videoElement.canPlayType('application/vnd.apple.mpegurl')) {
-        videoElement.src = nativeUrl;
-        videoElement.play().catch(function(){});
-    }
-    return null;
-}
-""")
-internal external fun attachHlsWithAbr(videoElement: kotlin.js.JsAny, hlsUrl: String, nativeUrl: String): kotlin.js.JsAny?
-
-@JsFun("""
-function setupVideoListeners(video, onTimeUpdate, onPlay, onPause) {
+function setupVideoListeners(video, onTimeUpdate) {
     video._timeUpdate = function() { onTimeUpdate(video.currentTime, video.duration || 0.0); };
-    video._play = function() { onPlay(); };
-    video._pause = function() { onPause(); };
-    
     video.addEventListener('timeupdate', video._timeUpdate);
-    video.addEventListener('play', video._play);
-    video.addEventListener('pause', video._pause);
 }
 """)
 internal external fun setupVideoListeners(
     video: kotlin.js.JsAny, 
     onTimeUpdate: (Double, Double) -> Unit,
-    onPlay: () -> Unit,
-    onPause: () -> Unit
 )
 
 @JsFun("""
 function cleanupVideoListeners(video) {
     if(video._timeUpdate) video.removeEventListener('timeupdate', video._timeUpdate);
-    if(video._play) video.removeEventListener('play', video._play);
-    if(video._pause) video.removeEventListener('pause', video._pause);
 }
 """)
 internal external fun cleanupVideoListeners(video: kotlin.js.JsAny)
@@ -183,6 +155,40 @@ function getBufferedAfter(video) {
 """)
 internal external fun getBufferedAfter(video: kotlin.js.JsAny): Double
 
+/**
+ * Says [text] at the top of the video: that it waits for a slow link, or what the server
+ * says. The other players draw theirs on the video, but here nothing on Compose's canvas
+ * shows through the `<video>` above it, so this is an element of its own, above both.
+ */
+@Composable
+private fun WebVideoNotice(text: String?, topBarBottomPx: Float, density: Float) {
+    if (text == null) return
+    val label = remember { document.createElement("div") as HTMLElement }
+    SideEffect {
+        label.textContent = text
+        label.style.setProperty("top", "${topBarBottomPx / density + 16}px")
+    }
+    DisposableEffect(label) {
+        label.setAttribute("role", "status")
+        label.style.apply {
+            setProperty("position", "absolute")
+            setProperty("left", "50%")
+            setProperty("transform", "translateX(-50%)")
+            setProperty("z-index", "90")
+            setProperty("pointer-events", "none")
+            setProperty("max-width", "80%")
+            setProperty("padding", "10px 16px")
+            setProperty("border-radius", "8px")
+            setProperty("background", "rgba(0, 0, 0, 0.75)")
+            setProperty("color", "white")
+            setProperty("font", "16px sans-serif")
+            setProperty("text-align", "center")
+        }
+        document.body?.appendChild(label)
+        onDispose { label.remove() }
+    }
+}
+
 /** How long the slider has to rest before a preview is downloaded for that spot. */
 private val SCRUB_REST = 150.milliseconds
 
@@ -194,8 +200,6 @@ private class WebScrubPreview(val seconds: Int, val dataUrl: String)
 
 @Composable
 internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: () -> Unit) {
-    val eventNumber = parseEventNumber(url)
-    val scope = rememberCoroutineScope()
     val httpClient = remember { HttpClient(Js) }
     // Against the played URL's host rather than the configured default — an
     // account restricted to a manifest is issued no host, and Default would then
@@ -204,13 +208,14 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
     val ladderResolver = remember(streamConfig) { LadderResolver(httpClient, streamConfig) }
     
     var videoElement by remember { mutableStateOf<HTMLVideoElement?>(null) }
-    var isPlaying by remember { mutableStateOf(false) }
     var currentTime by remember { mutableStateOf(0.0) }
     var duration by remember { mutableStateOf(0.0) }
-    var hlsInstance by remember { mutableStateOf<kotlin.js.JsAny?>(null) }
+    var playback by remember { mutableStateOf<WasmPlayback?>(null) }
+    val hlsInstance = playback?.hls
+    val renditions = playback?.renditions
+    val isPlaying = playback?.isPlaying ?: false
     var showQualityMenu by remember { mutableStateOf(false) }
 
-    var renditions by remember { mutableStateOf<List<com.livingpresence.mediakit.ProbedRendition>?>(null) }
     var showStats by remember { mutableStateOf(false) }
     // The chosen caption language persists across videos and app launches; see
     // rememberCaptionController for why that now outweighs the per-video reset it replaced.
@@ -317,9 +322,8 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
             videoElement = video
             
             setupVideoListeners(video,
-                onTimeUpdate = { time, dur -> currentTime = time; duration = dur },
-                onPlay = { isPlaying = true },
-                onPause = { isPlaying = false }
+                // An element between two streams has no duration, and the slider would vanish.
+                onTimeUpdate = { time, dur -> currentTime = time; if (dur > 0) duration = dur },
             )
             
             attachAudioTap(video) { pcmData, numFrames, channels, sampleRate ->
@@ -363,34 +367,19 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
 
         DisposableEffect(videoElement, url) {
             val video = videoElement ?: return@DisposableEffect onDispose {}
-            var hlsJs: kotlin.js.JsAny? = null
-            
-            val job = scope.launch {
-                if (eventNumber != null) {
-                    val ladder = try {
-                        ladderResolver.resolve(eventNumber)
-                    } catch (e: Exception) {
-                        null
-                    }
-                    renditions = ladder?.renditions
-                    if (ladder != null) {
-                        val blobUrl = createBlobUrl(ladder.masterPlaylistText, "application/vnd.apple.mpegurl")
-                        hlsJs = attachHlsWithAbr(video, blobUrl, nativeUrl = url)
-                    } else {
-                        hlsJs = attachHlsWithAbr(video, url, nativeUrl = url)
-                    }
-                } else {
-                    hlsJs = attachHlsWithAbr(video, url, nativeUrl = url)
-                }
-                hlsInstance = hlsJs
-            }
-            
+            val scope = MainScope()
+            val started = WasmPlayback(url, video, scope, httpClient, ladderResolver)
+            playback = started
+            started.start()
             onDispose {
-                job.cancel()
-                hlsJs?.let { destroyHls(it) }
+                scope.cancel()
+                started.stop()
+                playback = null
             }
         }
-        
+
+        WebVideoNotice(playback?.notice?.text, topBarBottomPx, density)
+
         // Nothing changes while the browser tab is hidden: the video goes on loading, so the
         // sound goes on too. Sound alone isn't on offer, because hls.js drops the audio-only
         // tier next to video ones. Loading 160p with a short buffer instead ran dry after 80 s
@@ -410,7 +399,7 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
                 isPlaying = isPlaying,
                 durationMs = (duration * 1000).toLong(),
                 positionMs = (currentTime * 1000).toLong(),
-                isLive = duration <= 0.0,
+                isLive = playback?.isLive == true || duration <= 0.0,
                 isSeekable = duration > 0.0,
                 isScrubbing = isScrubbing,
                 sliderFraction = scrubFraction,
@@ -420,15 +409,11 @@ internal fun WasmPlayerScreen(url: String, captionsAvailable: Boolean, onClose: 
                 },
                 onSliderValueChangeFinished = {
                     isScrubbing = false
-                    val target = (scrubFraction * duration).toDouble()
-                    videoElement?.let { seekVideo(it, target) }
+                    playback?.seekTo(scrubFraction * duration)
                 },
-                onPlayPauseToggle = {
-                    videoElement?.let { if (isPlaying) pauseVideo(it) else playVideo(it) }
-                },
-                onJumpToLive = {
-                    videoElement?.let { seekVideo(it, duration) }
-                },
+                onPlayPauseToggle = { playback?.togglePlay() },
+                onJumpToLive = { playback?.jumpToLive() },
+                behindLiveSeconds = playback?.behindLiveSeconds,
                 onClose = onClose,
                 captionLanguage = captionController.selected.translateTo,
                 onThumbCenterXChanged = { thumbCenterRootX = it },

@@ -7,7 +7,10 @@ import io.ktor.http.isSuccess
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Probes an event's sibling renditions just-in-time and resolves a synthesized
@@ -22,6 +25,9 @@ import kotlinx.coroutines.withTimeout
  * Per [plan.md] Ground truth: chunklist `w`-tokens rotate, so resolution happens
  * at playback start. Renditions that 404 are omitted (an event may degrade to
  * fewer tiers).
+ *
+ * An overloaded server answers slowly, and not for every tier alike. Playing 720p alone
+ * would be the worst outcome then, so a tier for a slow link is waited for longer.
  */
 public class LadderResolver(
     private val httpClient: HttpClient,
@@ -38,23 +44,45 @@ public class LadderResolver(
         return ResolvedLadderBuilder.build(renditions)
     }
 
-    /** Probe all rendition tiers in parallel; 404s/parse failures are dropped. */
+    /**
+     * Probe all rendition tiers in parallel; 404s/parse failures are dropped.
+     *
+     * Tiers that haven't answered after [USUAL_WAIT_MS] are left out, unless there is
+     * nothing for a slow link among those that have. Then it waits up to [LONGEST_WAIT_MS].
+     */
     public suspend fun probeRenditions(eventNumber: Int): List<ProbedRendition> =
         coroutineScope {
-            RenditionTier.entries
-                .map { tier -> async { probeTier(eventNumber, tier) } }
-                .awaitAll()
-                .filterNotNull()
+            val probes = RenditionTier.entries.associateWith { tier -> async { probeTier(eventNumber, tier) } }
+            withTimeoutOrNull(USUAL_WAIT_MS) { probes.values.awaitAll() }
+            val lowTiers = LOW_TIERS.mapNotNull(probes::get)
+            withTimeoutOrNull(LONGEST_WAIT_MS - USUAL_WAIT_MS) {
+                while (lowTiers.none { it.isCompleted && it.await() != null } && lowTiers.any { it.isActive }) {
+                    delay(LOOK_MS)
+                }
+            }
+            probes.values.mapNotNull { probe ->
+                if (probe.isCompleted) probe.await() else null.also { probe.cancel() }
+            }
         }
 
-    private suspend fun probeTier(
-        eventNumber: Int,
-        tier: RenditionTier,
-    ): ProbedRendition? {
+    /** Asks again after a failure that may pass, until [probeRenditions] stops waiting. */
+    private suspend fun probeTier(eventNumber: Int, tier: RenditionTier): ProbedRendition? {
         val masterUrl = config.renditionUrl(eventNumber, tier)
-        val response = runCatching { withTimeout(3000L) { httpClient.get(masterUrl) } }.getOrNull() ?: return null
-        if (!response.status.isSuccess()) return null
-        val masterText = runCatching { response.bodyAsText() }.getOrNull() ?: return null
+        var masterText: String? = null
+        while (masterText == null) {
+            try {
+                val response = httpClient.get(masterUrl)
+                if (response.status.isSuccess()) {
+                    masterText = response.bodyAsText()
+                } else if (response.status.value < 500) {
+                    return null
+                }
+            } catch (_: Exception) {
+                // No answer. Ask again below, unless nobody waits for one any more.
+                currentCoroutineContext().ensureActive()
+            }
+            if (masterText == null) delay(RETRY_MS)
+        }
 
         val variants = PlaylistInspector.parseMaster(masterText)
         val primary = variants.firstOrNull { !it.isIFrameOnly } ?: return null
@@ -113,6 +141,12 @@ public class LadderResolver(
         }
     }
 }
+
+private const val USUAL_WAIT_MS = 3_000L
+private const val LONGEST_WAIT_MS = 8_000L
+private const val RETRY_MS = 500L
+private const val LOOK_MS = 50L
+private val LOW_TIERS = listOf(RenditionTier.P360, RenditionTier.P160)
 
 /** The synthesized ladder plus the renditions it was built from. */
 public data class ResolvedLadder(

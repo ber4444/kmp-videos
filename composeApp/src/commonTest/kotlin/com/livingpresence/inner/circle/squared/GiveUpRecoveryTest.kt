@@ -1,10 +1,5 @@
 package com.livingpresence.inner.circle.squared
 
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.mock.MockEngine
-import io.ktor.client.engine.mock.respond
-import io.ktor.http.HttpStatusCode
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
@@ -14,11 +9,10 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class GiveUpRecoveryTest {
@@ -450,30 +444,99 @@ internal class GiveUpRecoveryTest {
     }
 
     @Test
-    fun the_server_s_answer_decides_whether_a_reload_can_help() = runTest {
-        // On a real clock: virtual time would run the timeout out before the engine answers.
-        suspend fun answerTo(status: HttpStatusCode) = withContext(Dispatchers.Default) {
-            HttpClient(MockEngine { respond("", status) }).askForStream("https://example.test/playlist.m3u8")
-        }
+    fun a_busy_server_is_asked_again_and_the_viewer_is_told() {
+        var busy = true
+        rigTest(answer = { if (busy) StreamAnswer.BUSY else StreamAnswer.SERVED }) { rig ->
+            rig.player.giveUp()
+            advanceTimeBy(30_000)
+            assertEquals(0, rig.player.reloadedAt.size)
+            assertEquals(SlowLinkNotice.SERVER_BUSY, rig.recovery.notice)
 
-        assertEquals(StreamAnswer.SERVED, answerTo(HttpStatusCode.OK))
-        assertEquals(StreamAnswer.REFUSED, answerTo(HttpStatusCode.NotFound))
-        assertEquals(StreamAnswer.REFUSED, answerTo(HttpStatusCode.Forbidden))
-        assertEquals(StreamAnswer.NONE, answerTo(HttpStatusCode.TooManyRequests))
-        assertEquals(StreamAnswer.NONE, answerTo(HttpStatusCode.BadGateway))
+            busy = false
+            advanceTimeBy(5_000)
+            assertEquals(1, rig.player.reloadedAt.size)
+            assertEquals(null, rig.recovery.notice)
+        }
     }
 
     @Test
-    fun a_dead_connection_counts_as_no_answer() = runTest {
-        withContext(Dispatchers.Default) {
-            val offline = HttpClient(MockEngine { throw IllegalStateException("offline") })
-            assertEquals(StreamAnswer.NONE, offline.askForStream("https://example.test/playlist.m3u8"))
-
-            val silent = HttpClient(MockEngine { awaitCancellation() })
-            assertEquals(
-                StreamAnswer.NONE,
-                silent.askForStream("https://example.test/playlist.m3u8", timeout = 100.milliseconds),
-            )
+    fun a_silent_player_is_left_alone_while_the_event_stands_still() {
+        // The first question has nothing to compare the playlist with. The second has.
+        var asked = 0
+        rigTest(answer = { if (asked++ == 0) StreamAnswer.SERVED else StreamAnswer.STANDS_STILL }) { rig ->
+            rig.player.goSilent()
+            advanceTimeBy(120_000)
+            assertEquals(0, rig.player.reloadedAt.size)
+            assertEquals(SlowLinkNotice.STANDS_STILL, rig.recovery.notice)
         }
+    }
+
+    @Test
+    fun a_live_event_gets_many_more_tries_further_apart() = runTest {
+        val player = FakePlayer(this).apply { onReload = { giveUp() } }
+        val recovery = GiveUpRecovery(
+            player,
+            askForStream = { StreamAnswer.SERVED },
+            retryDelays = { GiveUpRecovery.LIVE_RETRY_DELAYS },
+            maxReloads = { GiveUpRecovery.LIVE_MAX_RELOADS },
+        )
+        val poll = launch {
+            while (true) {
+                recovery.check(currentTime, scope = this)
+                delay(250)
+            }
+        }
+        advanceTimeBy(1_000)
+        player.giveUp()
+        advanceTimeBy(5 * 60_000)
+        assertEquals(RecoveryState.RECONNECTING, recovery.state)
+        assertTrue(player.reloadedAt.size in 30..40, "reloaded ${player.reloadedAt.size} times in 5 minutes")
+        poll.cancel()
+    }
+
+    /** Android's player plays the new item before the reload that asked for it has returned. */
+    @Test
+    fun an_item_that_plays_for_a_moment_and_fails_waits_longer_each_time() = runTest {
+        val starts = mutableListOf<Long>()
+        val player = FakePlayer(this)
+        val androidPlayer = object : GiveUpPlayer by player {
+            override suspend fun reloadAndPlay() {
+                starts += currentTime
+                player.gaveUp = false
+                player.rate = 1f
+                player.moving = true
+                backgroundScope.launch {
+                    delay(600)
+                    player.giveUp()
+                }
+                delay(1_000)
+            }
+        }
+        val recovery = GiveUpRecovery(
+            androidPlayer,
+            askForStream = { StreamAnswer.SERVED },
+            retryDelays = { GiveUpRecovery.LIVE_RETRY_DELAYS },
+            maxReloads = { GiveUpRecovery.LIVE_MAX_RELOADS },
+        )
+        val poll = launch {
+            while (true) {
+                recovery.check(currentTime, scope = this)
+                delay(250)
+            }
+        }
+        advanceTimeBy(1_000)
+        player.giveUp()
+        advanceTimeBy(60_000)
+        poll.cancel()
+        val waits = starts.zipWithNext { a, b -> b - a }
+        assertTrue(waits.size in 4..8, "waits of $waits ms")
+        assertTrue(waits.zipWithNext().all { (a, b) -> b >= a - 500 }, "waits of $waits ms")
+    }
+
+    @Test
+    fun viewers_do_not_all_come_back_at_the_same_moment() {
+        val delays = List(200) { 10.seconds.spreadOut() }
+        assertTrue(delays.all { it in 7.5.seconds..12.5.seconds })
+        assertTrue(delays.distinct().size > 100)
     }
 }

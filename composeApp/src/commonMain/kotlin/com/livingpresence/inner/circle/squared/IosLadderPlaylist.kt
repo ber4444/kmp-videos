@@ -8,9 +8,10 @@ import kotlin.time.Duration.Companion.seconds
  * How long the iOS player waits for the ladder before it starts the plain
  * stream. Probing the siblings is a handful of small playlist requests in
  * parallel; a probe slower than this means a slow network, where starting at
- * all beats starting adaptive.
+ * all beats starting adaptive. Longer than [com.livingpresence.mediakit.LadderResolver]
+ * itself waits for a tier for a slow link, so that what it finds is not thrown away.
  */
-internal val LADDER_WAIT = 5.seconds
+internal val LADDER_WAIT = 9.seconds
 
 /**
  * The multivariant playlist the iOS player hands AVPlayer, or null when there

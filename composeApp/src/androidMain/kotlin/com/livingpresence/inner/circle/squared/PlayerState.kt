@@ -116,7 +116,8 @@ internal class PlayerState {
      */
     internal fun linkNotice(linkLost: Boolean, soundOnly: Boolean, hasFailed: Boolean): SlowLinkNotice = when {
         hasFailed -> SlowLinkNotice.NONE
-        linkLost && isBuffering && canPause -> SlowLinkNotice.RECONNECTING
+        linkLost && isBuffering && canPause ->
+            if (LostLink.serverIsBusy) SlowLinkNotice.SERVER_BUSY else SlowLinkNotice.RECONNECTING
         // Nothing plays during a stall, sound included, so it outranks sound only.
         firstFrameRendered && slowLinkNotice != SlowLinkNotice.NONE -> slowLinkNotice
         soundOnly -> SlowLinkNotice.SOUND_ONLY

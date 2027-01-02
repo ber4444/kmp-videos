@@ -62,6 +62,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -174,16 +175,30 @@ internal actual fun PlatformPlayerScreen(
     // would then start the recording over rather than carry on (`screenStart`).
     var resolvedToken by remember(url) { mutableIntStateOf(0) }
 
-    LaunchedEffect(url, reloadToken) {
-        val resolved = runCatchingNonCancellation {
+    val resolve: suspend () -> LadderMediaSourceBuilder.ItemResult = {
+        runCatchingNonCancellation {
             if (eventNumber != null) {
                 mediaSourceBuilder.resolveForEvent(eventNumber, ladderResolver, fallbackUrl = url)
             } else {
                 mediaSourceBuilder.resolvePlain(url)
             }
         }.getOrElse { LadderMediaSourceBuilder.ItemResult(url, renditions = null) }
-        itemResult = resolved
+    }
+
+    LaunchedEffect(url, reloadToken) {
+        itemResult = resolve()
         resolvedToken = reloadToken
+    }
+
+    // Bumped to look for a ladder with a tier for a slow link, while playback is frozen
+    // without one ([LadderUpgrade]). The screen sets it like any other new ladder.
+    var upgradeToken by remember(url) { mutableIntStateOf(0) }
+    LaunchedEffect(url, upgradeToken) {
+        if (upgradeToken == 0) return@LaunchedEffect
+        val before = itemResult
+        val better = resolve().takeIf { it.renditions.canStepDown } ?: return@LaunchedEffect
+        val isFrozen = { controller?.playbackState == Player.STATE_BUFFERING && controller.playWhenReady }
+        if (LadderUpgrade.waitForFreeze(isFrozen) && itemResult === before) itemResult = better
     }
 
     val resolvedItem = itemResult
@@ -200,6 +215,8 @@ internal actual fun PlatformPlayerScreen(
         reloadToken = resolvedToken,
         retrying = resolvedToken != reloadToken,
         onReload = { reloadToken += 1 },
+        onUpgrade = { if (eventNumber != null) upgradeToken += 1 },
+        httpClient = httpClient,
         captionsAvailable = captionsAvailable,
         onClose = onClose,
     )
@@ -215,6 +232,8 @@ private fun ExoPlayerScreen(
     /** Retry was pressed, and the event is being resolved again. */
     retrying: Boolean,
     onReload: () -> Unit,
+    onUpgrade: () -> Unit,
+    httpClient: HttpClient,
     captionsAvailable: Boolean,
     onClose: () -> Unit,
 ) {
@@ -412,10 +431,20 @@ private fun ExoPlayerScreen(
     // Connected to a car the screen counts as hidden, and the car's audio plays instead.
     BackgroundAudioPolicy(result = resolvedItem, sourceUrl = url, reloadToken = reloadToken)
 
-    val playbackError = rememberErrorState(player).error
+    val liveRecovery = rememberLiveRecovery(player, httpClient, url, renditions, onReload, onUpgrade)
+    // A failure the app is dealing with has a notice, not the error overlay with its button.
+    val playbackError = rememberErrorState(player).error.takeUnless { liveRecovery.handlesFailure }
     val linkLost by LostLink.isLost.collectAsState()
     val soundOnly by SlowLinkSound.isOnly.collectAsState()
-    val linkNotice = state.linkNotice(linkLost = linkLost, soundOnly = soundOnly, hasFailed = playbackError != null)
+    KeepScreenOn(state.canPause || liveRecovery.isReconnecting)
+    val recoveryNotice = liveRecovery.recovery.notice.takeIf { liveRecovery.isReconnecting }
+    val linkNotice = recoveryNotice
+        ?: state.linkNotice(linkLost = linkLost, soundOnly = soundOnly, hasFailed = playbackError != null)
+
+    val retry: () -> Unit = {
+        liveRecovery.recovery.viewerPlayed()
+        onReload()
+    }
 
     // From the controls' button and from the behind-live label alike.
     val jumpToLive: () -> Unit = {
@@ -431,7 +460,7 @@ private fun ExoPlayerScreen(
     val controlsOverlay: @Composable (Modifier) -> Unit = { modifier ->
         PlayerControlsOverlay(
             modifier = modifier,
-            isPlaying = state.canPause,
+            isPlaying = state.canPause || liveRecovery.isReconnecting,
             durationMs = state.duration,
             positionMs = state.currentPosition,
             isLive = state.isLive,
@@ -453,7 +482,13 @@ private fun ExoPlayerScreen(
                 isScrubbing = false
             },
             onPlayPauseToggle = {
-                if (state.canPause) player.pause() else player.play()
+                if (state.canPause || liveRecovery.isReconnecting) {
+                    liveRecovery.recovery.viewerPaused()
+                    player.pause()
+                } else {
+                    liveRecovery.recovery.viewerPlayed()
+                    player.play()
+                }
             },
             onJumpToLive = jumpToLive,
             onClose = closePlayer,
@@ -551,7 +586,7 @@ private fun ExoPlayerScreen(
                         PlayerErrorOverlay(
                             error = playbackError,
                             retrying = retrying,
-                            onRetry = onReload,
+                            onRetry = retry,
                             onClose = closePlayer,
                         )
                     }
@@ -745,7 +780,7 @@ private fun ExoPlayerScreen(
             PlayerErrorOverlay(
                 error = playbackError,
                 retrying = retrying,
-                onRetry = onReload,
+                onRetry = retry,
                 onClose = closePlayer,
             )
         }
@@ -997,4 +1032,17 @@ internal actual fun googlePlayBadgePainter(): Painter = remember { BlankPainter(
 /** Draws nothing at [intrinsicSize]: a stand-in for a badge Android never shows. */
 private class BlankPainter(override val intrinsicSize: Size) : Painter() {
     override fun DrawScope.onDraw() = Unit
+}
+
+/**
+ * Android turns the screen off after its timeout in the middle of a video too, and the player
+ * then goes on with the sound alone. Paused, the screen may go off as usual.
+ */
+@Composable
+private fun KeepScreenOn(isWatching: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(view, isWatching) {
+        view.keepScreenOn = isWatching
+        onDispose { view.keepScreenOn = false }
+    }
 }

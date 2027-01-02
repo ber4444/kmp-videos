@@ -48,6 +48,10 @@ internal class PlaybackService : MediaLibraryService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var httpClient: HttpClient? = null
 
+    /** How fast segments come in, for the sound-only fallback. */
+    @UnstableApi
+    private val segments = SegmentGauge()
+
     /** Where the download controller learns what this plays. */
     private var nowInPlayer: MutableStateFlow<String?>? = null
 
@@ -63,8 +67,9 @@ internal class PlaybackService : MediaLibraryService() {
             this,
             DataSource.Factory { DataSchemeDataSource() },
         )
-        return runCatching { DownloadCenter.get(this).cacheDataSourceFactory() }
+        val factory = runCatching { DownloadCenter.get(this).cacheDataSourceFactory() }
             .getOrElse { upstream }
+        return DataSource.Factory { factory.createDataSource().apply { addTransferListener(segments) } }
     }
 
     @UnstableApi
@@ -201,12 +206,13 @@ internal class PlaybackService : MediaLibraryService() {
         // While the player screen can't be seen, or the link can't carry a picture, play only the
         // audio. Here rather than in the screen, whose activity may be destroyed as soon as it
         // is hidden.
+        player.addAnalyticsListener(segments)
         serviceScope.launch {
             player.followPlayerScreen(
                 screen = PlayerScreenStream.state,
                 inCar = CarProjection.connected,
                 link = LinkGauge(
-                    estimate = bandwidthMeter::getBitrateEstimate,
+                    estimate = { soundOnly -> segments.estimate(bandwidthMeter.bitrateEstimate, soundOnly) },
                     // Off the main thread: it reads a whole playlist, a long one for a long event.
                     measure = { chunklist -> withContext(Dispatchers.IO) { client.measureLink(chunklist) } },
                 ),

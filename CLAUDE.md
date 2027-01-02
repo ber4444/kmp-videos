@@ -180,8 +180,14 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
 - **On iOS, don't judge the link by the player's downloads on the audio-only tier.** They are
   12 KB each and mostly wait for the answer, so 8 Mbps reads as 0.65. `DropoutQualityRestorer`
   has a video segment timed instead (`measureLink`) before it reloads to get the picture
-  back. And nothing else may download next to the player on a slow link: at 500 kbps two
-  scrub previews cost the concert its picture, hence `ScrubPreviewGate`.
+  back. On the video tiers it takes the rate while something was downloading
+  (`transferSeconds`), not bytes over the clock: at the live edge the buffer is full, so those
+  never exceed what the tier takes, and an iPad stayed on 360p on a 300 Mbps link. It also
+  waits until the live edge has moved, as a reload into an event that stands still is wasted.
+  A reload throws away all that is loaded, so it is made only with a whole ladder just served:
+  one that began as the server went down cost an iPad the 27 s it had, and a minute of nothing.
+  And nothing else may download next to the player on a slow link: at 500 kbps two scrub
+  previews cost the concert its picture, hence `ScrubPreviewGate`.
 - **On iOS a reload of a live event goes back to the live edge, unless the viewer had gone
   back or paused.** `LiveEdgeKeeper` decides, for every reload `AVPlayerBridge` makes.
   AVPlayer gives a live stream no duration, so the player shows no slider, and Jump to live
@@ -195,7 +201,8 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   a failed player start its sound again from the background. The screen says so meanwhile
   (`LostLink`), and Pause works. Media3 still fails it after 10 minutes of buffering. An event
   opened offline fails after the usual few tries, because it has no ladder until Retry resolves one,
-  and so does a refusal by the server. Test with Wi-Fi and mobile data *off* as well as
+  and so does a refusal by the server. An overloaded server's 408, 429 and 5xx are no refusal: they
+  are waited out the same way, and the screen says that the server is overloaded. Test with Wi-Fi and mobile data *off* as well as
   with a link that goes quiet: only the first made Media3 fail within 20 s.
 - **On Android a lost decoder doesn't end playback either.** Android takes video decoders away
   when it runs short, and one can fail by itself; Media3 fails the player for both. Entering
@@ -203,16 +210,36 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   again at once, at the same position, up to 3 times a minute. After that the error overlay
   shows, as the stream may be what can't be decoded. Retry keeps the viewer's place after a
   decoder that was taken away, but starts over after one that failed (`screenStart`).
+- **A live event comes back by itself on all three platforms, from an overloaded server too.**
+  `GiveUpRecovery` (`commonMain`) decides for iOS, the web (`WasmPlayback`) and Android's live
+  events (`LiveRecovery`): it asks the server for the playlist, further and further apart and never
+  all viewers at once (`spreadOut`), and loads the stream again once it is served, always with a
+  freshly resolved ladder, because an overloaded Wowza forgets its sessions and every address in the
+  old one is a 404 then. `LivePulse` tells a busy server from an event that stands still, which
+  would otherwise be reloaded for nothing. Count a reload before it starts: Android's player plays
+  the new item before `reloadAndPlay` returns, `check()` then cancels it, and the tries never got
+  further apart. A ladder that came without a low tier is replaced only while playback is frozen
+  anyway (`LadderUpgrade`). Leave a tier that failed alone for a few seconds only, and not at all if
+  the others failed too: all there is to load comes in at once when the server is back, and 25 s of it
+  played at 360p. hls.js stops loading for good at a fatal error, so it is told to go on
+  while the buffer lasts. Test it against a server that
+  can answer 503, hang, expire the links, stop the event and slow down while the players run.
+- **The Android player keeps the screen on itself** (`KeepScreenOn`). Media3's Compose surface
+  doesn't, unlike `PlayerView`, so the screen went off in the middle of a video, and that swaps
+  the video for its sound.
 - **A link that is only slow says "Slow connection" on both platforms, after a 2 s stall.**
   `SlowLinkMonitor` decides when. iOS feeds it from `IosPlayback`'s 250 ms look, Android
   from `PlayerState`'s 500 ms poll, and `PlayerState.linkNotice` picks what Android shows: a
   lost connection outranks a slow one, and nothing shows before the first frame but "sound
   only".
-- **On Android, a link that can't carry 160p gets the sound without a picture**
+- **On Android and the web, a link that can't carry 160p gets the sound without a picture**
   (`SoundOnlyFallback`). AVPlayer drops to the ladder's audio-only tier by itself; ExoPlayer
-  can't (below), and at 250 kbps it froze for 2.5 s about every 9 s. So with the buffer nearly
-  empty and the bandwidth estimate below what 160p takes, `BackgroundAudioSwapper` makes the
-  swap it makes for a hidden screen, without the grace period. The picture comes back once a
+  and hls.js can't (below), and at 250 kbps ExoPlayer froze for 2.5 s about every 9 s. So with the
+  buffer nearly empty and the link below what 160p takes, `BackgroundAudioSwapper` makes the
+  swap it makes for a hidden screen, without the grace period, and `WasmPlayback` loads the
+  `_aac` chunklist in place of the ladder. The players' estimates leave out the wait for the
+  server's answer, and an overloaded one may take a second to begin, so the last segment's own rate
+  counts too (`segmentRate`), and `measureLink` times the wait as well. The picture comes back once a
   160p segment, timed with `measureLink`, arrives with room to spare; the estimate alone can't
   tell, as audio segments are too small. The server declares 160p at 262 kbps and it takes
   about 356, hence the margins. Test it with `drop` *and* recovery, and near 300 kbps, where a
@@ -262,6 +289,13 @@ Compose plugin versions are *also* pinned in `settings.gradle.kts`
   Picture in Picture loads less. Don't move that cap into the track selector's
   parameters (`setViewportSize`, `setMaxVideoSize`): changing which tracks a
   selection holds drops the buffer, and the picture froze on every window change.
+  iOS has the same rule, the smallest tier that fills the picture
+  (`AVPlayerBridge.resolutionCapForPixels`). Capped at the picture's own pixels, an upright iPhone
+  got 360p on any link: it draws the video 678 lines high, and 720p is more than that. But
+  `LargerTierRoom` allows a tier larger than the picture only while the link has 1.5 times its rate:
+  when a link turned slow, AVPlayer otherwise played its buffer out on 720p, fell past 360p to 160p
+  and stayed there. It tells `DropoutQualityRestorer` (`highestTier`), which would take the step down
+  for a loss and reload.
 - **Android Auto runs the app as a media (audio) app, not a parked video app.**
   Android Auto has no parked video category (games only), and Play rejects a
   video app that declares `CAR_LAUNCHER`. `res/xml/automotive_app_desc.xml`

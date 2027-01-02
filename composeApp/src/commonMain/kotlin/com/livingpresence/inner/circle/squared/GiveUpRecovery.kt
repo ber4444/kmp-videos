@@ -3,16 +3,11 @@ package com.livingpresence.inner.circle.squared
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import io.ktor.client.HttpClient
-import io.ktor.client.request.prepareGet
-import io.ktor.http.HttpStatusCode
-import io.ktor.http.isSuccess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.coroutines.cancellation.CancellationException
+import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -24,7 +19,13 @@ internal enum class StreamAnswer {
     /** The server answered, but won't serve this stream, so loading it again can't help. */
     REFUSED,
 
-    /** No answer, or one that says to try later. */
+    /** The server answered that it can't serve the stream now. An overloaded one does. */
+    BUSY,
+
+    /** The server serves a live stream that has stopped growing: see [LivePulse]. */
+    STANDS_STILL,
+
+    /** No answer. */
     NONE,
 }
 
@@ -88,7 +89,11 @@ internal interface GiveUpPlayer {
  * All this is only for a viewer who is watching: [viewerPaused] calls it off, and a
  * paused player stays paused. After [maxReloads] reloads in a row that didn't hold for
  * [settledAfterMs], it stops too, so a stream that is broken rather than unreachable
- * doesn't reload for ever. Play starts it afresh.
+ * doesn't reload for ever. Play starts it afresh. A live event gets many more tries than a
+ * recording, further apart: its server may struggle for an hour, and it can't be watched later.
+ *
+ * iOS, Android's player screen and the web use it. Android leaves waiting for data to Media3
+ * and `LostLinkPolicy`, so there a player is only ever found given up, never silent.
  *
  * Common code, not `iosMain`, so `commonTest` covers it on every target. Not thread
  * safe: call it from the main thread, as the player screen does.
@@ -96,12 +101,15 @@ internal interface GiveUpPlayer {
 internal class GiveUpRecovery(
     private val player: GiveUpPlayer,
     private val askForStream: suspend () -> StreamAnswer,
-    private val retryDelays: List<Duration> = listOf(1.seconds, 2.seconds, 4.seconds),
-    private val maxReloads: Int = 5,
+    private val retryDelays: () -> List<Duration> = { RECORDING_RETRY_DELAYS },
+    private val maxReloads: () -> Int = { RECORDING_MAX_RELOADS },
+    /** Spreads the viewers of a server that has just come back. See [spreadOut]. */
+    private val spread: (Duration) -> Duration = { it },
     private val settledAfterMs: Long = 10_000,
     private val silentAfterMs: Long = 10_000,
     private val loadingAfterMs: Long = 40_000,
-    private val graceMs: Long = 10_000,
+    /** Shorter for a live event: its viewer has nothing in the buffer that a reload could lose. */
+    private val graceMs: () -> Long = { RECORDING_GRACE_MS },
 ) {
     /**
      * [RecoveryState.RECONNECTING] from the moment the player is found stuck until it
@@ -111,6 +119,24 @@ internal class GiveUpRecovery(
     var state: RecoveryState by mutableStateOf(RecoveryState.IDLE)
         private set
 
+    /** What the server said last, for telling the viewer. */
+    private var lastAnswer: StreamAnswer? by mutableStateOf(null)
+
+    /** What to tell the viewer, or null while there is nothing wrong. */
+    val notice: SlowLinkNotice?
+        get() = when (state) {
+            RecoveryState.IDLE -> null
+            RecoveryState.STOPPED -> SlowLinkNotice.STOPPED
+            RecoveryState.RECONNECTING -> when (lastAnswer) {
+                StreamAnswer.BUSY -> SlowLinkNotice.SERVER_BUSY
+                StreamAnswer.STANDS_STILL -> SlowLinkNotice.STANDS_STILL
+                // The server is fine, and the player has only gone quiet or is loading again.
+                StreamAnswer.SERVED -> SlowLinkNotice.WAITING
+                else -> SlowLinkNotice.RECONNECTING
+            }
+        }
+
+    /** The viewer hasn't paused. Holds as well for a player that has given up, which pauses itself. */
     private var viewerWatches = false
     private var wantedToPlay = false
     private var playPressedOutside = false
@@ -180,7 +206,7 @@ internal class GiveUpRecovery(
         val silent = silentFor(nowMs) >= if (itemHasPlayed) silentAfterMs else loadingAfterMs
         when {
             !viewerWatches || playing || state == RecoveryState.STOPPED -> stop()
-            silent -> if (reloads < maxReloads) start(scope)
+            silent -> if (reloads < maxReloads()) start(scope)
             // Data is coming in again. A reloaded item is still reconnecting until it plays.
             itemHasPlayed -> stop()
         }
@@ -204,6 +230,9 @@ internal class GiveUpRecovery(
         if (attempt?.isActive == true) return
         // Set here, not in the coroutine, which runs after the caller has drawn this
         // look: the button would flash "Play" for one look.
+        if (state != RecoveryState.RECONNECTING) {
+            lastAnswer = null
+        }
         state = RecoveryState.RECONNECTING
         attempt = scope.launch { bringBack() }
     }
@@ -214,16 +243,21 @@ internal class GiveUpRecovery(
         state = RecoveryState.IDLE
     }
 
+    private suspend fun ask(): StreamAnswer = askForStream().also { lastAnswer = it }
+
     private suspend fun bringBack() {
         // The last reload didn't hold. Wait before the next, longer each time.
         if (reloads > 0) delay(delayAfter(reloads - 1))
         var asked = 0
-        while (reloads < maxReloads) {
-            val answer = askForStream()
+        while (reloads < maxReloads()) {
+            val answer = ask()
             when {
-                answer == StreamAnswer.NONE -> delay(delayAfter(asked++))
-                // Silent, not given up: check() ends this if the player carries on.
-                !player.hasGivenUp() -> if (staysSilent()) return reload()
+                // The server has time for a question, and the event may go on at any moment.
+                answer == StreamAnswer.STANDS_STILL -> delay(minOf(delayAfter(asked++), STANDSTILL_DELAY))
+                answer != StreamAnswer.SERVED && answer != StreamAnswer.REFUSED -> delay(delayAfter(asked++))
+                // Silent, not given up: check() ends this if the player carries on. Ask again
+                // after the grace, which is how a live stream that stands still shows.
+                !player.hasGivenUp() -> if (staysSilent() && ask() == StreamAnswer.SERVED) return reload()
                 answer == StreamAnswer.REFUSED -> break
                 else -> return reload()
             }
@@ -234,7 +268,7 @@ internal class GiveUpRecovery(
 
     /** Waits out [graceMs]. False if the player gives up meanwhile, which needs no grace. */
     private suspend fun staysSilent(): Boolean {
-        repeat((graceMs / GRACE_STEP_MS).toInt()) {
+        repeat((graceMs() / GRACE_STEP_MS).toInt()) {
             delay(GRACE_STEP_MS)
             if (player.hasGivenUp()) return false
         }
@@ -243,36 +277,39 @@ internal class GiveUpRecovery(
 
     /** The state stays [RecoveryState.RECONNECTING] until the stream plays; see [check]. */
     private suspend fun reload() {
+        // Counted before it starts: check() cancels this once the new item plays, and an item
+        // that plays for a moment and fails, over and over, has to be a longer wait each time.
+        reloads++
         player.reloadAndPlay()
         // After the reload, as check() goes on looking at the old item until then.
-        reloads++
         itemHasPlayed = false
         silentSinceMs = null
         playPressedOutside = false
     }
 
-    private fun delayAfter(failures: Int): Duration = retryDelays[failures.coerceAtMost(retryDelays.lastIndex)]
+    private fun delayAfter(failures: Int): Duration =
+        retryDelays().let { spread(it[failures.coerceAtMost(it.lastIndex)]) }
 
-    private companion object {
-        const val GRACE_STEP_MS = 250L
+    companion object {
+        private const val GRACE_STEP_MS = 250L
+
+        val RECORDING_RETRY_DELAYS: List<Duration> = listOf(1.seconds, 2.seconds, 4.seconds)
+        const val RECORDING_MAX_RELOADS: Int = 5
+        const val RECORDING_GRACE_MS: Long = 10_000
+
+        /**
+         * For a live event: further apart, so as not to add to what the server can't carry.
+         * With 15 s at the end a player stayed frozen for 11 s after the server was back.
+         */
+        val LIVE_RETRY_DELAYS: List<Duration> = listOf(1.seconds, 2.seconds, 4.seconds, 8.seconds)
+        const val LIVE_MAX_RELOADS: Int = 120
+        const val LIVE_GRACE_MS: Long = 4_000
+        private val STANDSTILL_DELAY = 3.seconds
     }
 }
 
-/** Asks for [url], a playlist of a few hundred bytes, to learn whether its server can be reached. */
-internal suspend fun HttpClient.askForStream(url: String, timeout: Duration = 5.seconds): StreamAnswer = try {
-    withTimeoutOrNull(timeout) {
-        prepareGet(url).execute { response ->
-            when {
-                response.status.isSuccess() -> StreamAnswer.SERVED
-                response.status in TRY_LATER || response.status.value >= 500 -> StreamAnswer.NONE
-                else -> StreamAnswer.REFUSED
-            }
-        }
-    } ?: StreamAnswer.NONE
-} catch (e: CancellationException) {
-    throw e
-} catch (_: Exception) {
-    StreamAnswer.NONE
-}
-
-private val TRY_LATER = setOf(HttpStatusCode.RequestTimeout, HttpStatusCode.TooManyRequests)
+/**
+ * This long, give or take a quarter. An overloaded server cuts off all its viewers at once,
+ * and if they all came back at once too, it would go down again.
+ */
+internal fun Duration.spreadOut(): Duration = this * Random.nextDouble(0.75, 1.25)
